@@ -34,7 +34,7 @@ jobs:
       - name: Build App
         run: bun run build
         env:
-          BASE_PATH: "/melana"
+          BASE_PATH: ""
           PUBLIC_TMDB_API_KEY: ${{ secrets.PUBLIC_TMDB_API_KEY }}
 
       - name: Upload Artifact

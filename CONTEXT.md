@@ -8,7 +8,7 @@ Check: `bun run check`.
 ## 2026-12-24 — promoted from melana-beta
 
 - This codebase (formerly reold/melana-beta) is now reold/melana main,
-  deployed at https://reold.github.io/melana/ (BASE_PATH=/melana).
+  deployed at https://melana.reold.top/ (BASE_PATH empty, subdomain root; formerly reold.github.io/melana).
 - Old melana preserved on branch `archive/old-melana` in this repo.
 - Settings page repo link updated to reold/melana. Storage key
   `melana:view-state` unchanged. Contour texture inlined as data URI
@@ -64,3 +64,10 @@ Check: `bun run check`.
   Actions UI if it shows disabled (pushes today may have re-enabled
   activity; schedule disablement is per-workflow). Even if cron dies
   again, revalidate keeps catalog fresh at runtime.
+
+
+## 2026-12-24 — Custom domain melana.reold.top
+- Aadhi bought reold.top (Porkbun); DNS CNAME melana -> reold.github.io.
+- BASE_PATH emptied for subdomain root; static/CNAME added.
+- Note: GitHub Actions publishing ignores CNAME files — custom domain
+  must also be set in repo Settings > Pages (PAT API PUT returns 403).
