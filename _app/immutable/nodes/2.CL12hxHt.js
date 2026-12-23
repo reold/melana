@@ -1,0 +1,1 @@
+import{dt as e}from"../chunks/Bveopl-n.js";import{f as t,p as n}from"../chunks/JIIYYZzZ.js";function r(e,t){throw new n(e,t.toString())}var i=e({load:()=>a}),a=()=>{r(307,t(`/browse`))};export{i as universal};
