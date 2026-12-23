@@ -1,58 +1,49 @@
-// vite.config.ts — only the lazyChunkPreload plugin changes
-import { defineConfig, type Plugin } from "vite";
-import { svelte } from "@sveltejs/vite-plugin-svelte";
+import adapter from "@sveltejs/adapter-static";
+import { sveltekit } from "@sveltejs/kit/vite";
+import { defineConfig, loadEnv } from "vite";
+import tailwindcss from "@tailwindcss/vite";
 
-const lazyChunkPreload = (): Plugin => {
-  let base = "/";
+function normalizeBasePath(value: string): "" | `/${string}` {
+  const basePath = value.trim().replace(/\/+$/, "");
+  if (!basePath) return "";
+  if (!basePath.startsWith("/")) {
+    throw new Error("BASE_PATH must be empty or start with '/'.");
+  }
+  return basePath as `/${string}`;
+}
+
+export default defineConfig(({ mode }) => {
+  // Load all prefixes so the deployment-only BASE_PATH environment variable is
+  // available to the Vite config without relying on an undeclared Node global.
+  const { BASE_PATH = "" } = loadEnv(mode, ".", "");
+  const basePath = normalizeBasePath(BASE_PATH);
+
   return {
-    name: "lazy-chunk-preload",
-    apply: "build",
-    enforce: "post",
-    configResolved(config) {
-      base = config.base || "/";
+    server: {
+      allowedHosts: true,
     },
-    transformIndexHtml: {
-      order: "post",
-      handler(html, ctx) {
-        if (!ctx.bundle) return html;
-
-        const tags: string[] = [];
-
-        for (const [fileName, file] of Object.entries(ctx.bundle)) {
-          if (typeof file === "string") continue;
-
-          // Only preload JS chunks now — CSS preloads trigger "not used"
-          // warnings when the user never opens the matching component.
-          // The CSS will load on demand when the chunk executes; the HTTP
-          // cache handles repeat visits.
-          if (file.type === "chunk" && !file.isEntry) {
-            if (!file.code || file.code.length < 1000) continue;
-            tags.push(
-              `<link rel="modulepreload" href="${base}${file.fileName}" fetchpriority="low" crossorigin>`,
-            );
-          }
-        }
-
-        if (tags.length === 0) return html;
-        return html.replace("</head>", `    ${tags.join("\n    ")}\n  </head>`);
-      },
-    },
-  };
-};
-
-export default defineConfig({
-  plugins: [svelte(), lazyChunkPreload()],
-  base: "/melana/",
-  build: {
-    target: "es2022",
-    modulePreload: false,
-    rollupOptions: {
-      output: {
-        manualChunks(id) {
-          if (id.includes("hls.js") || id.includes("hls/")) return "vendor-hls";
-          if (id.includes("gsap")) return "vendor-gsap";
+    plugins: [
+      tailwindcss(),
+      sveltekit({
+        compilerOptions: {
+          // Force runes mode for the project, except for libraries. Can be removed in svelte 6.
+          runes: ({ filename }) =>
+            filename.split(/[/\\]/).includes("node_modules") ? undefined : true,
         },
-      },
-    },
-  },
+
+        // configuring the static adapter for all-time SSG
+        adapter: adapter({
+          pages: "build",
+          assets: "build",
+          fallback: undefined,
+          precompress: false,
+          strict: true,
+        }),
+
+        paths: {
+          base: basePath,
+        },
+      }),
+    ],
+  };
 });
