@@ -520,6 +520,8 @@
     if (loading) return "Finding the best option…";
     if (!currentChoice) return "Playback settings";
     const parts = [currentChoice.label];
+    const n = streamResult?.streams.length ?? 0;
+    if (n > 0) parts.push(`${n} source${n === 1 ? "" : "s"}`);
     parts.push(
       selectedTrack ? `${languageName(selectedTrack.label)} subtitles` : "Subtitles off",
     );
@@ -847,6 +849,25 @@
         // Auto best default: first playable option in server order.
         selectedServerId =
           result.streams.find((s) => s.type !== "dash")?.id ?? "";
+        // Sparse result (<=1 source): refetch once in background and merge
+        // new sources in. Existing stream objects keep identity, so the
+        // playing source is not re-attached and position is preserved.
+        if (result.streams.length <= 1) {
+          setTimeout(() => {
+            if (controller.signal.aborted) return;
+            void getStream(mediaType, idParam, season, episode, controller.signal, titleParam)
+              .then((again) => {
+                if (controller.signal.aborted || !streamResult) return;
+                const have = new Set(streamResult.streams.map((x) => x.url));
+                const fresh = again.streams.filter((x) => !have.has(x.url));
+                if (!fresh.length) return;
+                const base = streamResult.streams.length;
+                fresh.forEach((x, i) => (x.id = `stream-${base + i}`));
+                streamResult = { streams: [...streamResult.streams, ...fresh] };
+              })
+              .catch(() => {});
+          }, 4000);
+        }
       })
       .catch((reason: unknown) => {
         if (!controller.signal.aborted) {
