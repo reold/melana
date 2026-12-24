@@ -110,10 +110,10 @@
     open: () => (detailsOpen = true),
     close: () => (detailsOpen = false),
   });
-  let detailsWasOpen = false;
+  let detailsOverlayWasOpen = false;
   $effect(() => {
-    if (detailsOpen === detailsWasOpen) return;
-    detailsWasOpen = detailsOpen;
+    if (detailsOpen === detailsOverlayWasOpen) return;
+    detailsOverlayWasOpen = detailsOpen;
     if (detailsOpen) {
       detailsOverlay.opened();
     } else {
@@ -128,10 +128,10 @@
     open: () => openSearch(),
     close: () => closeSearch(),
   });
-  let searchWasOpen = false;
+  let searchOverlayWasOpen = false;
   $effect(() => {
-    if (searchOpen === searchWasOpen) return;
-    searchWasOpen = searchOpen;
+    if (searchOpen === searchOverlayWasOpen) return;
+    searchOverlayWasOpen = searchOpen;
     if (searchOpen) searchOverlay.opened();
     else searchOverlay.closed();
   });
