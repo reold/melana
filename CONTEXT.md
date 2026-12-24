@@ -180,3 +180,25 @@ Melana is gated behind Reold Google sign-in: `src/routes/+layout.svelte` checks 
   Ready/Unavailable; Version → About "last updated …"; playback choices are
   "Option N", subtitle sources "Included/Community subtitles"; all errors
   are plain human sentences (detail goes to console).
+
+## 2026-12-24 — Fake/no-op UI audit fixes
+
+Full control-by-control audit (every button/toggle/setting traced to a
+real effect). Fixed: watch error "Try again" now always shows and
+refetches when the stream lookup itself failed; subtitle auto-pick
+takes the preferred-language head of the included choices (English
+matcher accepts lang codes like "en"); subtitle chips that load empty
+say so and Timing hides until cues exist; season/episode dropdowns
+wait for real details with an error + Retry instead of fake S1/E1;
+single-file quality note says "Only one quality is available for this
+option."; summary source count counts playable options only; desktop
+clear-search refocuses the desktop box; floating search button shows
+an active dot while a query filters results; while casting, a note
+says changes here won't update the TV; sign-in load failure shows
+"Couldn't load sign-in." + Reload in gate and Settings instead of an
+endless spinner; Settings About copy no longer claims an update check
+("Checking…" / "Couldn't check right now."); details-sheet error
+gained Try again (desktop + mobile). Quality Auto stays always shown
+(owner design). Known dead code left in place: SubtitleOverlay.svelte,
+castPlay/Pause/Seek + clearCatalogMemoryCache unused exports, Dropdown
+disabled-option and browse onSelect/onPlay props never passed.

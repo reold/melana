@@ -46,7 +46,9 @@
   const validRequest = $derived(Boolean(mediaType && Number.isSafeInteger(idParam) && idParam > 0));
 
   let details = $state<MediaDetails | null>(null);
-  let detailsLoading = $state(false);
+  let detailsLoading = $state(true);
+  let detailsAttempt = $state(0);
+  let streamAttempt = $state(0);
   let season = $state(1);
   let episode = $state(1);
   let streamResult = $state<GetStreamResult | null>(null);
@@ -196,7 +198,7 @@
     (details?.seasons ?? []).filter((item) => item.seasonNumber > 0),
   );
   const selectedSeason = $derived(seasons.find((item) => item.seasonNumber === season));
-  const episodeCount = $derived(selectedSeason?.episodeCount ?? 1);
+  const episodeCount = $derived(Math.max(1, selectedSeason?.episodeCount ?? 1));
   const displayTitle = $derived(details?.title ?? titleParam);
   const displayPoster = $derived(
     details ? tmdbPosterUrl(details.posterPath, "w500") : tmdbPosterUrl(posterPath, "w500"),
@@ -424,7 +426,7 @@
         const tracksForServer = vidcoreTracks.filter((t) => t.sourceKey === key);
         const english =
           tracksForServer.find((trk) =>
-            trk.label.toLowerCase().includes("english"),
+            /^(en|eng|english)\b/i.test(trk.label.trim()),
           ) ?? null;
         if (english) return english;
         // Legacy: honour englishTrackIndex if present via serverItem (back-compat)
@@ -520,7 +522,7 @@
     if (loading) return "Finding the best option…";
     if (!currentChoice) return "Playback settings";
     const parts = [currentChoice.label];
-    const n = streamResult?.streams.length ?? 0;
+    const n = sourceChoices.filter((c) => !c.unsupported && !c.failed).length;
     if (n > 0) parts.push(`${n} source${n === 1 ? "" : "s"}`);
     parts.push(
       selectedTrack ? `${languageName(selectedTrack.label)} subtitles` : "Subtitles off",
@@ -624,6 +626,16 @@
     const active = streamResult.streams.find(
       (s) => s.id === selectedServerId,
     );
+    // Preferred languages first (English, then device): the included
+    // choices are already ordered that way, so take the head rather
+    // than whatever track the active server listed first.
+    const preferredIncluded = includedSubtitleChoices[0];
+    if (preferredIncluded) {
+      selectedSubtitleSourceKey = preferredIncluded.sourceKey;
+      selectedTrackId = preferredIncluded.id;
+      subtitleAutoSelected = true;
+      return;
+    }
     let chosen: SubtitleSource | null = null;
     if (active && active.tracks.length > 0) {
       chosen =
@@ -807,9 +819,11 @@
   }
 
   $effect(() => {
+    void detailsAttempt;
     const media = mediaSummary();
     if (!media || media.mediaType !== "tv") {
       details = null;
+      detailsLoading = false;
       return;
     }
 
@@ -833,6 +847,7 @@
   });
 
   $effect(() => {
+    void streamAttempt;
     if (!mediaType || !validRequest) return;
     const controller = new AbortController();
     loading = true;
@@ -1249,15 +1264,14 @@
           <div class="flex h-full flex-col items-center justify-center px-6 text-center">
             <p class="font-bold text-apple-red">Couldn't load this video</p>
             <p class="mt-2 max-w-md text-sm text-app-secondary-label">{error}</p>
-            {#if streamResult && streamResult.streams.length > 0}
-              <button
-                type="button"
-                class="mt-4 rounded-[10px] border border-apple-blue/40 bg-apple-blue/15 px-4 py-1.5 text-sm font-semibold text-apple-blue transition-colors hover:bg-apple-blue/25"
-                onclick={retryPlayback}
-              >
-                Try again
-              </button>
-            {/if}
+            <button
+              type="button"
+              class="mt-4 rounded-[10px] border border-apple-blue/40 bg-apple-blue/15 px-4 py-1.5 text-sm font-semibold text-apple-blue transition-colors hover:bg-apple-blue/25"
+              onclick={() =>
+                streamResult ? retryPlayback() : (streamAttempt += 1)}
+            >
+              Try again
+            </button>
           </div>
         {:else if source}
           <video
@@ -1309,6 +1323,9 @@
           {#if castError}
             <span class="text-xs text-apple-red">{castError}</span>
           {/if}
+          {#if castState === "casting"}
+            <span class="text-xs text-app-secondary-label">Changes here won't update the TV — stop casting to switch.</span>
+          {/if}
           {#if source?.is4k}
             <span class="rounded-md bg-apple-green/15 px-2 py-0.5 text-xs font-bold uppercase tracking-wide text-apple-green">4K</span>
           {/if}
@@ -1317,20 +1334,30 @@
         <!-- Season / Episode (TV only) -->
         {#if mediaType === "tv"}
           <div class="mt-4 flex flex-wrap items-center gap-2">
-            <Dropdown
-              options={seasonOptions}
-              value={String(season)}
-              onChange={(v) => selectSeason(Number(v))}
-              overlayId="watch-season"
-            />
-            <Dropdown
-              options={episodeOptions}
-              value={String(episode)}
-              onChange={(v) => (episode = Number(v))}
-              overlayId="watch-episode"
-            />
-            {#if detailsLoading}
-              <span class="text-xs text-app-secondary-label">Loading…</span>
+            {#if details}
+              <Dropdown
+                options={seasonOptions}
+                value={String(season)}
+                onChange={(v) => selectSeason(Number(v))}
+                overlayId="watch-season"
+              />
+              <Dropdown
+                options={episodeOptions}
+                value={String(episode)}
+                onChange={(v) => (episode = Number(v))}
+                overlayId="watch-episode"
+              />
+            {:else if detailsLoading}
+              <span class="text-xs text-app-secondary-label">Loading seasons…</span>
+            {:else}
+              <span class="text-xs text-app-secondary-label">Couldn't load seasons.</span>
+              <button
+                type="button"
+                class="rounded-[10px] border border-apple-blue/40 bg-apple-blue/15 px-3 py-1 text-sm font-semibold text-apple-blue transition-colors hover:bg-apple-blue/25"
+                onclick={() => (detailsAttempt += 1)}
+              >
+                Retry
+              </button>
             {/if}
           </div>
         {/if}
@@ -1403,6 +1430,9 @@
                       {/each}
                       {@render chip("More languages…", selectedSubtitleSourceKey === "opensubtitles", openCommunitySubtitles)}
                     </div>
+                    {#if selectedTrack && cuesMap[selectedTrack.id] !== undefined && cuesMap[selectedTrack.id].length === 0}
+                      <p class="mt-2 text-xs text-apple-red">Those subtitles couldn't load. Try another language.</p>
+                    {/if}
             {#if selectedSubtitleSource?.kind === "opensubtitles" && osExpanded}
               <div class="mt-3 space-y-3 border-t border-app-separator pt-3">
                 <div class="flex flex-wrap items-center gap-2">
@@ -1452,7 +1482,7 @@
               </div>
             {/if}
 
-            {#if selectedTrack}
+            {#if selectedTrack && activeCues.length > 0}
               <div class="mt-3 flex items-center gap-2 border-t border-app-separator pt-3">
                 <span class="text-sm font-medium text-app-secondary-label">Timing</span>
                 <span class="flex-1"></span>
@@ -1500,7 +1530,7 @@
                       {/each}
                     </div>
                     {#if qualityChoices.length === 0}
-                      <p class="mt-2 text-xs text-app-secondary-label">Quality adjusts automatically for this option.</p>
+                      <p class="mt-2 text-xs text-app-secondary-label">{source?.type === "mp4" ? "Only one quality is available for this option." : "Quality adjusts automatically for this option."}</p>
                     {/if}
                   </div>
                 {/if}

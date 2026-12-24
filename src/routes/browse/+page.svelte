@@ -67,6 +67,7 @@
   let searchQuery = $state(restored?.query ?? "");
   let searchOpen = $state(false);
   let searchInput = $state<HTMLInputElement | null>(null);
+  let desktopSearchInput = $state<HTMLInputElement | null>(null);
   let searchFocused = $state(false);
   let keyboardInset = $state(0);
   let searchFocusScrollY = 0;
@@ -318,7 +319,10 @@
 
   function clearSearch() {
     searchQuery = "";
-    searchInput?.focus();
+    // Focus whichever search box is actually on screen (desktop bar
+    // vs mobile panel); the other input is display:none / unmounted.
+    if (desktopSearchInput?.offsetParent) desktopSearchInput.focus();
+    else searchInput?.focus();
   }
 </script>
 
@@ -409,6 +413,7 @@
           <path fill-rule="evenodd" d="M9 3.5a5.5 5.5 0 100 11 5.5 5.5 0 000-11zM2 9a7 7 0 1112.452 4.391l3.328 3.329a.75.75 0 11-1.06 1.06l-3.329-3.328A7 7 0 012 9z" clip-rule="evenodd" />
         </svg>
         <input
+          bind:this={desktopSearchInput}
           bind:value={searchQuery}
           type="text"
           placeholder="Search titles..."
@@ -513,9 +518,12 @@
       <button
         type="button"
         onclick={openSearch}
-        aria-label="Open search"
-        class="ml-auto flex size-14 shrink-0 items-center justify-center rounded-full border border-apple-gray/35 bg-app-surface/90 text-app-label shadow-lg backdrop-blur-xl transition-transform active:scale-95"
+        aria-label={searchQuery ? "Open search (active)" : "Open search"}
+        class="relative ml-auto flex size-14 shrink-0 items-center justify-center rounded-full border border-apple-gray/35 bg-app-surface/90 text-app-label shadow-lg backdrop-blur-xl transition-transform active:scale-95"
       >
+        {#if searchQuery}
+          <span class="absolute right-2 top-2 h-2.5 w-2.5 rounded-full bg-apple-blue" aria-hidden="true"></span>
+        {/if}
         <svg
           xmlns="http://www.w3.org/2000/svg"
           viewBox="0 0 24 24"

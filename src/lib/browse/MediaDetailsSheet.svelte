@@ -51,8 +51,10 @@
   const isExpanded = $derived(activeSnapPoint === expandedSnapPoint);
 
   let loadGeneration = 0;
+  let loadAttempt = $state(0);
 
   $effect(() => {
+    void loadAttempt;
     const generation = ++loadGeneration;
     if (!open || !item) {
       details = null;
@@ -300,6 +302,13 @@
           </div>
         {:else if error}
           <p class="mt-5 text-sm text-apple-red">{error}</p>
+          <button
+            type="button"
+            class="mt-3 rounded-[10px] border border-apple-blue/40 bg-apple-blue/15 px-4 py-1.5 text-sm font-semibold text-apple-blue transition-colors hover:bg-apple-blue/25"
+            onclick={() => (loadAttempt += 1)}
+          >
+            Try again
+          </button>
         {:else if details}
           <div
             class="mt-6 grid grid-cols-2 gap-3 border-y border-app-separator py-4 text-sm"
@@ -554,6 +563,13 @@
               </div>
             {:else if error}
               <p class="mt-5 text-sm text-apple-red">{error}</p>
+              <button
+                type="button"
+                class="mt-3 rounded-[10px] border border-apple-blue/40 bg-apple-blue/15 px-4 py-1.5 text-sm font-semibold text-apple-blue transition-colors hover:bg-apple-blue/25"
+                onclick={() => (loadAttempt += 1)}
+              >
+                Try again
+              </button>
             {:else if details}
               <div
                 class="mt-6 grid grid-cols-2 gap-3 border-y border-app-separator py-4 text-sm"

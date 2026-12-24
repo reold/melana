@@ -15,10 +15,19 @@
   let authState = $state<"checking" | "authed" | "anon">("checking");
   let GoogleSignin: any = $state(null);
   let DiscordSignin: any = $state(null);
+  let authLoadFailed = $state(false);
 
   onMount(async () => {
     watchForUpdates();
-    const mod = await import("reold-shared");
+    let mod: any;
+    try {
+      mod = await import("reold-shared");
+    } catch {
+      // Sign-in failed to load: say so with a way out instead of
+      // leaving the checking spinner up forever.
+      authLoadFailed = true;
+      return;
+    }
     GoogleSignin = mod.GoogleSignin;
     DiscordSignin = mod.DiscordSignin;
     mod.processAuthFromUrl();
@@ -89,7 +98,16 @@
 Sign in with your Reold account to watch.
     </p>
     <div class="mt-8">
-      {#if authState === "checking"}
+      {#if authLoadFailed}
+        <p class="text-sm text-app-secondary-label">Couldn't load sign-in.</p>
+        <button
+          type="button"
+          class="mt-3 rounded-[10px] border border-apple-blue/40 bg-apple-blue/15 px-4 py-1.5 text-sm font-semibold text-apple-blue transition-colors hover:bg-apple-blue/25"
+          onclick={() => location.reload()}
+        >
+          Reload
+        </button>
+      {:else if authState === "checking"}
         <span
           class="inline-block h-5 w-5 animate-spin rounded-full border-2 border-app-secondary-label border-t-transparent"
           aria-label="Checking sign-in"
