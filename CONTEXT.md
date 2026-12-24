@@ -1,3 +1,12 @@
+## 2026-12-24 — Server stats card (visual, compact)
+
+- Settings Server card restored at owner request: proxier health
+  (online/warming, proxy pool dots, speed bar, cache fill + segment/
+  manifest split, activity pulses + throttled share, host dots with
+  cooling in amber) as small visual tiles, no visible numbers; exact
+  values only in title/aria. This is the one exception to the
+  human-copy rule below — owner wants dev info graspable at a glance.
+
 # Melana — Context
 
 ## 2026-12-24 — fast failover, unified playback settings, sheet drag
