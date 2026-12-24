@@ -1,3 +1,10 @@
+## 2026-12-24 — Compact playback panel
+
+- Source/Subtitles/Quality are collapsed summary rows expanding on tap
+  (one open at a time, capped scroll). Subtitle languages are human
+  names via Intl.DisplayNames (ar=Arabic), chips, preferred first
+  (English + device), und renamed Other/last, no repeated Included.
+
 ## 2026-12-24 — Sheet scroll regression fix
 
 - Removing data-svaul-drawer-no-drag (933b353) let svaul capture all

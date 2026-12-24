@@ -326,6 +326,26 @@
   // track when several options ship the same language. The old
   // two-level "From <source> use <file>" dropdowns are gone; picking a
   // row sets source + file together.
+  // Human language name for a track label that may be a bare code
+  // ("ar" -> "Arabic"); "und"/unknown becomes "Other", never shown raw.
+  function languageName(label: string): string {
+    const raw = label.trim();
+    if (/^(und|zxx|mul|unknown)$/i.test(raw)) return "Other";
+    if (/^[a-z]{2,3}(-[a-z0-9]+)?$/i.test(raw)) {
+      try {
+        return new Intl.DisplayNames(["en"], { type: "language" }).of(raw) ?? raw;
+      } catch { return raw; }
+    }
+    return raw;
+  }
+  const preferredLangs = (() => {
+    const langs = ["en"];
+    if (typeof navigator !== "undefined")
+      for (const l of navigator.languages ?? [navigator.language])
+        langs.push(l.split("-")[0].toLowerCase());
+    return [...new Set(langs)];
+  })();
+
   const includedSubtitleChoices = $derived.by((): UnifiedTrack[] => {
     const activeId = source?.id;
     const ordered = [...vidcoreTracks].sort((a, b) => {
@@ -336,12 +356,24 @@
     const seen = new Set<string>();
     const choices: UnifiedTrack[] = [];
     for (const track of ordered) {
-      const key = track.label.trim().toLowerCase();
+      const name = languageName(track.label);
+      const key = name.toLowerCase();
       if (seen.has(key)) continue;
       seen.add(key);
-      choices.push(track);
+      choices.push({ ...track, label: name });
     }
-    return choices;
+    // Preferred languages first (English, then device), rest A-Z; "Other" last.
+    const rank = (t: UnifiedTrack) => {
+      if (t.label === "Other") return 99;
+      const code = vidcoreTracks.find((v) => v.id === t.id)?.label.trim().toLowerCase().split("-")[0] ?? "";
+      const i = preferredLangs.indexOf(code);
+      const byName = preferredLangs.findIndex((c) => {
+        try { return new Intl.DisplayNames(["en"], { type: "language" }).of(c) === t.label; } catch { return false; }
+      });
+      const r = i >= 0 ? i : byName;
+      return r >= 0 ? r : 50;
+    };
+    return choices.sort((a, b) => rank(a) - rank(b) || a.label.localeCompare(b.label));
   });
 
   function selectSubtitleTrack(track: UnifiedTrack | null) {
@@ -449,6 +481,7 @@
   // by default — the summary line is all most viewers ever need — and
   // Back closes it like every other overlay.
   let settingsOpen = $state(false);
+  let openSection = $state<"source" | "subtitles" | "quality" | null>(null);
   const settingsOverlay = registerOverlay("watch-settings", {
     open: () => (settingsOpen = true),
     close: () => (settingsOpen = false),
@@ -488,7 +521,7 @@
     if (!currentChoice) return "Playback settings";
     const parts = [currentChoice.label];
     parts.push(
-      selectedTrack ? `${selectedTrack.label} subtitles` : "Subtitles off",
+      selectedTrack ? `${languageName(selectedTrack.label)} subtitles` : "Subtitles off",
     );
     parts.push(currentQualityLabel);
     return parts.join(" · ");
@@ -1144,6 +1177,20 @@
   </button>
 {/snippet}
 
+{#snippet chip(label: string, checked: boolean, onPick: () => void)}
+  <button type="button" role="option" aria-selected={checked} onclick={onPick}
+    class="rounded-full border px-3 py-1.5 text-sm font-medium transition-colors {checked ? 'border-apple-blue bg-apple-blue text-white' : 'border-app-separator bg-app-canvas/60 text-app-label hover:bg-app-surface-hover'}">{label}</button>
+{/snippet}
+
+{#snippet sectionHead(id: "source" | "subtitles" | "quality", title: string, value: string)}
+  <button type="button" class="flex w-full items-center gap-3 py-2.5 text-left" aria-expanded={openSection === id}
+    onclick={() => (openSection = openSection === id ? null : id)}>
+    <span class="w-20 shrink-0 text-xs font-bold uppercase tracking-wide text-app-secondary-label">{title}</span>
+    <span class="min-w-0 flex-1 truncate text-sm font-semibold">{value}</span>
+    <svg class="h-3.5 w-3.5 shrink-0 text-app-secondary-label transition-transform duration-200" class:rotate-180={openSection === id} viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="6 9 12 15 18 9" /></svg>
+  </button>
+{/snippet}
+
 <svelte:head>
   <title>{displayTitle} - Melana</title>
 </svelte:head>
@@ -1304,162 +1351,139 @@
           </button>
 
           {#if settingsOpen}
-            <div class="grid grid-cols-1 gap-x-6 gap-y-5 border-t border-app-separator px-4 py-4 lg:grid-cols-3">
+            <div class="divide-y divide-app-separator border-t border-app-separator px-4 py-1">
               <!-- Source -->
               <div>
-                <h2 class="text-xs font-bold uppercase tracking-wide text-app-secondary-label">Source</h2>
-                <div class="mt-2 lg:max-h-80 lg:overflow-y-auto" role="listbox" aria-label="Source">
-                  {#each sourceChoices as choice (choice.stream.id)}
-                    {@render choiceRow(
-                      choice.label,
-                      choice.failed ? "Didn't load" : choice.unsupported ? "Can't play here" : choice.hint,
-                      source?.id === choice.stream.id,
-                      choice.failed || choice.unsupported,
-                      () => selectServer(choice.stream.id),
-                    )}
-                  {:else}
-                    <p class="py-2 text-sm text-app-secondary-label">Finding options…</p>
-                  {/each}
-                </div>
-              </div>
-
-              <!-- Subtitles -->
-              <div>
-                <h2 class="text-xs font-bold uppercase tracking-wide text-app-secondary-label">Subtitles</h2>
-                <div class="mt-2 lg:max-h-80 lg:overflow-y-auto" role="listbox" aria-label="Subtitles">
-                  {@render choiceRow(
-                    "Off",
-                    null,
-                    !selectedTrack && selectedSubtitleSourceKey !== "opensubtitles",
-                    false,
-                    () => selectSubtitleTrack(null),
-                  )}
-                  {#each includedSubtitleChoices as track (track.id)}
-                    {@render choiceRow(
-                      track.label,
-                      "Included",
-                      selectedTrackId === track.id,
-                      false,
-                      () => selectSubtitleTrack(track),
-                    )}
-                  {/each}
-                  {@render choiceRow(
-                    "More languages…",
-                    "Community",
-                    selectedSubtitleSourceKey === "opensubtitles",
-                    false,
-                    openCommunitySubtitles,
-                  )}
-                </div>
-
-                {#if selectedSubtitleSource?.kind === "opensubtitles" && osExpanded}
-                  <div class="mt-3 space-y-3 border-t border-app-separator pt-3">
-                    <div class="flex flex-wrap items-center gap-2">
-                      <Dropdown
-                        options={languageOptions}
-                        value={osLanguage}
-                        onChange={(code) => (osLanguage = code)}
-                        overlayId="watch-subtitle-language"
-                      />
-                      <button
-                        type="button"
-                        class="inline-flex items-center gap-2 rounded-[10px] border border-apple-blue/40 bg-apple-blue/15 px-3 py-1 text-sm font-semibold text-apple-blue transition-colors hover:bg-apple-blue/25 disabled:opacity-50"
-                        onclick={searchOpenSubtitles}
-                        disabled={osSearching}
-                      >
-                        {#if osSearching}
-                          <span class="h-4 w-4 animate-spin rounded-full border-2 border-apple-blue border-t-transparent"></span>
-                        {/if}
-                        {osSearching ? "Searching…" : osHasSearched ? "Search again" : "Search"}
-                      </button>
-                    </div>
-                    {#if osError}
-                      <p class="text-sm text-apple-red">{osError}</p>
-                    {:else if !osHasSearched && !osSearching}
-                      <p class="text-xs text-app-secondary-label">
-                        Pick a language and press Search to find community subtitles for{" "}
-                        {mediaType === "tv" ? `S${season} E${episode}` : "this title"}.
-                      </p>
-                    {:else if osHasSearched && !osSearching && osTracks.length === 0}
-                      <p class="text-xs text-app-secondary-label">No subtitles found for that language.</p>
-                    {/if}
-                    {#if osTracks.length > 0}
-                      <div class="max-h-56 overflow-y-auto" role="listbox" aria-label="Community subtitles">
-                        {#each osTracks as track (track.id)}
-                          {@render choiceRow(
-                            track.label,
-                            typeof track.downloads === "number"
-                              ? `${track.downloads.toLocaleString()} downloads`
-                              : null,
-                            selectedTrackId === track.id,
-                            false,
-                            () => selectSubtitleTrack(track),
-                          )}
-                        {/each}
-                      </div>
-                    {/if}
+                {@render sectionHead("source", "Source", currentChoice?.label ?? "Finding options…")}
+                {#if openSection === "source"}
+                  <div class="max-h-56 overflow-y-auto pb-3" role="listbox" aria-label="Source">
+                    {#each sourceChoices as choice (choice.stream.id)}
+                      {@render choiceRow(
+                        choice.label,
+                        choice.failed ? "Didn't load" : choice.unsupported ? "Can't play here" : choice.hint,
+                        source?.id === choice.stream.id,
+                        choice.failed || choice.unsupported,
+                        () => selectServer(choice.stream.id),
+                      )}
+                    {:else}
+                      <p class="py-2 text-sm text-app-secondary-label">Finding options…</p>
+                    {/each}
                   </div>
                 {/if}
+              </div>
 
-                {#if selectedTrack}
-                  <div class="mt-3 flex items-center gap-2 border-t border-app-separator pt-3">
-                    <span class="text-sm font-medium text-app-secondary-label">Timing</span>
-                    <span class="flex-1"></span>
-                    <button
-                      type="button"
-                      class="inline-flex h-7 w-7 items-center justify-center rounded-md border border-app-separator text-app-secondary-label hover:bg-app-surface-hover hover:text-app-label"
-                      onclick={() => adjustDelay(-0.25)}
-                      aria-label="Subtitles 0.25s earlier"
-                    >
-                      <svg class="h-3.5 w-3.5" xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" stroke-width="2" stroke="currentColor" aria-hidden="true">
-                        <path stroke-linecap="round" stroke-linejoin="round" d="M10.5 19.5 3 12m0 0 7.5-7.5M3 12h18" />
-                      </svg>
-                    </button>
-                    <button
-                      type="button"
-                      class="min-w-[4rem] rounded-md border border-app-separator px-2 py-1 text-center text-xs font-semibold tabular-nums text-app-secondary-label hover:text-app-label"
-                      onclick={resetDelay}
-                      title="Click to reset"
-                    >{formatDelay(subtitleDelay)}</button>
-                    <button
-                      type="button"
-                      class="inline-flex h-7 w-7 items-center justify-center rounded-md border border-app-separator text-app-secondary-label hover:bg-app-surface-hover hover:text-app-label"
-                      onclick={() => adjustDelay(0.25)}
-                      aria-label="Subtitles 0.25s later"
-                    >
-                      <svg class="h-3.5 w-3.5" xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" stroke-width="2" stroke="currentColor" aria-hidden="true">
-                        <path stroke-linecap="round" stroke-linejoin="round" d="M13.5 4.5 21 12m0 0-7.5 7.5M21 12H3" />
-                      </svg>
-                    </button>
+              <!-- Subtitles: language chips, preferred first -->
+              <div>
+                {@render sectionHead("subtitles", "Subtitles", selectedTrack ? languageName(selectedTrack.label) : "Off")}
+                {#if openSection === "subtitles"}
+                  <div class="max-h-56 overflow-y-auto pb-3">
+                    <div class="flex flex-wrap gap-1.5" role="listbox" aria-label="Subtitles">
+                      {@render chip("Off", !selectedTrack && selectedSubtitleSourceKey !== "opensubtitles", () => selectSubtitleTrack(null))}
+                      {#each includedSubtitleChoices as track (track.id)}
+                        {@render chip(track.label, selectedTrackId === track.id, () => selectSubtitleTrack(track))}
+                      {/each}
+                      {@render chip("More languages…", selectedSubtitleSourceKey === "opensubtitles", openCommunitySubtitles)}
+                    </div>
+            {#if selectedSubtitleSource?.kind === "opensubtitles" && osExpanded}
+              <div class="mt-3 space-y-3 border-t border-app-separator pt-3">
+                <div class="flex flex-wrap items-center gap-2">
+                  <Dropdown
+                    options={languageOptions}
+                    value={osLanguage}
+                    onChange={(code) => (osLanguage = code)}
+                    overlayId="watch-subtitle-language"
+                  />
+                  <button
+                    type="button"
+                    class="inline-flex items-center gap-2 rounded-[10px] border border-apple-blue/40 bg-apple-blue/15 px-3 py-1 text-sm font-semibold text-apple-blue transition-colors hover:bg-apple-blue/25 disabled:opacity-50"
+                    onclick={searchOpenSubtitles}
+                    disabled={osSearching}
+                  >
+                    {#if osSearching}
+                      <span class="h-4 w-4 animate-spin rounded-full border-2 border-apple-blue border-t-transparent"></span>
+                    {/if}
+                    {osSearching ? "Searching…" : osHasSearched ? "Search again" : "Search"}
+                  </button>
+                </div>
+                {#if osError}
+                  <p class="text-sm text-apple-red">{osError}</p>
+                {:else if !osHasSearched && !osSearching}
+                  <p class="text-xs text-app-secondary-label">
+                    Pick a language and press Search to find community subtitles for{" "}
+                    {mediaType === "tv" ? `S${season} E${episode}` : "this title"}.
+                  </p>
+                {:else if osHasSearched && !osSearching && osTracks.length === 0}
+                  <p class="text-xs text-app-secondary-label">No subtitles found for that language.</p>
+                {/if}
+                {#if osTracks.length > 0}
+                  <div class="max-h-56 overflow-y-auto" role="listbox" aria-label="Community subtitles">
+                    {#each osTracks as track (track.id)}
+                      {@render choiceRow(
+                        track.label,
+                        typeof track.downloads === "number"
+                          ? `${track.downloads.toLocaleString()} downloads`
+                          : null,
+                        selectedTrackId === track.id,
+                        false,
+                        () => selectSubtitleTrack(track),
+                      )}
+                    {/each}
                   </div>
+                {/if}
+              </div>
+            {/if}
+
+            {#if selectedTrack}
+              <div class="mt-3 flex items-center gap-2 border-t border-app-separator pt-3">
+                <span class="text-sm font-medium text-app-secondary-label">Timing</span>
+                <span class="flex-1"></span>
+                <button
+                  type="button"
+                  class="inline-flex h-7 w-7 items-center justify-center rounded-md border border-app-separator text-app-secondary-label hover:bg-app-surface-hover hover:text-app-label"
+                  onclick={() => adjustDelay(-0.25)}
+                  aria-label="Subtitles 0.25s earlier"
+                >
+                  <svg class="h-3.5 w-3.5" xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" stroke-width="2" stroke="currentColor" aria-hidden="true">
+                    <path stroke-linecap="round" stroke-linejoin="round" d="M10.5 19.5 3 12m0 0 7.5-7.5M3 12h18" />
+                  </svg>
+                </button>
+                <button
+                  type="button"
+                  class="min-w-[4rem] rounded-md border border-app-separator px-2 py-1 text-center text-xs font-semibold tabular-nums text-app-secondary-label hover:text-app-label"
+                  onclick={resetDelay}
+                  title="Click to reset"
+                >{formatDelay(subtitleDelay)}</button>
+                <button
+                  type="button"
+                  class="inline-flex h-7 w-7 items-center justify-center rounded-md border border-app-separator text-app-secondary-label hover:bg-app-surface-hover hover:text-app-label"
+                  onclick={() => adjustDelay(0.25)}
+                  aria-label="Subtitles 0.25s later"
+                >
+                  <svg class="h-3.5 w-3.5" xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" stroke-width="2" stroke="currentColor" aria-hidden="true">
+                    <path stroke-linecap="round" stroke-linejoin="round" d="M13.5 4.5 21 12m0 0-7.5 7.5M21 12H3" />
+                  </svg>
+                </button>
+              </div>
+            {/if}
+          </div>
                 {/if}
               </div>
 
               <!-- Quality -->
               <div>
-                <h2 class="text-xs font-bold uppercase tracking-wide text-app-secondary-label">Quality</h2>
-                <div class="mt-2 lg:max-h-80 lg:overflow-y-auto" role="listbox" aria-label="Quality">
-                  {@render choiceRow(
-                    "Auto",
-                    "Adjusts to your connection",
-                    selectedQuality === "auto",
-                    false,
-                    () => selectQuality("auto"),
-                  )}
-                  {#each qualityChoices as { quality, hint } (quality.id)}
-                    {@render choiceRow(
-                      quality.label,
-                      hint,
-                      selectedQuality === quality.id,
-                      false,
-                      () => selectQuality(String(quality.id)),
-                    )}
-                  {/each}
-                </div>
-                {#if qualityChoices.length === 0}
-                  <p class="mt-2 text-xs text-app-secondary-label">
-                    Quality adjusts automatically for this option.
-                  </p>
+                {@render sectionHead("quality", "Quality", currentQualityLabel)}
+                {#if openSection === "quality"}
+                  <div class="pb-3">
+                    <div class="flex flex-wrap gap-1.5" role="listbox" aria-label="Quality">
+                      {@render chip("Auto", selectedQuality === "auto", () => selectQuality("auto"))}
+                      {#each qualityChoices as { quality } (quality.id)}
+                        {@render chip(quality.label, selectedQuality === quality.id, () => selectQuality(String(quality.id)))}
+                      {/each}
+                    </div>
+                    {#if qualityChoices.length === 0}
+                      <p class="mt-2 text-xs text-app-secondary-label">Quality adjusts automatically for this option.</p>
+                    {/if}
+                  </div>
                 {/if}
               </div>
             </div>
