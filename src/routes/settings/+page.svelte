@@ -16,7 +16,7 @@
     GoogleSignin = mod.GoogleSignin;
     DiscordSignin = mod.DiscordSignin;
     mod.processAuthFromUrl();
-    await mod.initAuth();
+    void mod.initAuth();
   });
 
   interface CommitInfo {
@@ -332,9 +332,6 @@
           {:else}
             <p class="text-sm text-app-secondary-label">Loading sign-in…</p>
           {/if}
-          <p class="mt-3 text-xs text-app-secondary-label">
-            One Reold account, across all Reold apps.
-          </p>
         </div>
       </section>
       <!-- Server: live status of the melana-rs stream proxy -->

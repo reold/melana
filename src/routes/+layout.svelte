@@ -20,29 +20,22 @@
     GoogleSignin = mod.GoogleSignin;
     DiscordSignin = mod.DiscordSignin;
     mod.processAuthFromUrl();
-    // Popup sign-in fills the shared store; unlock when it does.
-    mod.currentUser.subscribe((u: unknown) => {
-      if (u && authState === "anon") {
+    // Single auth state machine from reold-shared: unknown -> checking
+    // spinner, signed-in -> unlock, signed-out -> gate. Offline hint
+    // only rescues a previously signed-in user with no network.
+    mod.authStatus.subscribe((status: string) => {
+      if (status === "signed-in") {
         localStorage.setItem("melana-auth-ok", String(Date.now()));
         authState = "authed";
+      } else if (status === "signed-out") {
+        const hint = Number(localStorage.getItem("melana-auth-ok") || 0);
+        const offlineHint =
+          !navigator.onLine && Date.now() - hint < 30 * 24 * 3600 * 1000;
+        if (!offlineHint) localStorage.removeItem("melana-auth-ok");
+        authState = offlineHint ? "authed" : "anon";
       }
     });
-    try {
-      const res = await fetch("https://auth.reold.top/me", {
-        credentials: "include",
-      });
-      if (res.ok) {
-        localStorage.setItem("melana-auth-ok", String(Date.now()));
-        await mod.initAuth();
-        authState = "authed";
-      } else {
-        localStorage.removeItem("melana-auth-ok");
-        authState = "anon";
-      }
-    } catch {
-      const hint = Number(localStorage.getItem("melana-auth-ok") || 0);
-      authState = Date.now() - hint < 30 * 24 * 3600 * 1000 ? "authed" : "anon";
-    }
+    await mod.initAuth();
     if (authState === "authed") {
       // Wake the Render proxier while the user browses the catalog.
       // Cold start measured 2026-12-24: 14.79s first hit, 0.63s warm.
@@ -91,8 +84,7 @@
   >
     <h1 class="text-6xl font-extrabold tracking-tight">Melana</h1>
     <p class="mt-3 max-w-sm text-app-secondary-label">
-      Sign in with your Reold account to watch. One Reold account, across
-      all Reold apps.
+Sign in with your Reold account to watch.
     </p>
     <div class="mt-8">
       {#if authState === "checking"}
