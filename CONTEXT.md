@@ -1,3 +1,13 @@
+## 2026-12-24 — Server card wake retries
+
+- Settings Server card showed "Couldn't check the server right now"
+  on cold start: proxier health (root `/`, CORS `*`) measured ~12s
+  waking vs ~0.5s warm, and the card fetched exactly once, so a
+  refused/502 first request during wake/deploy failed the card even
+  though the server came up seconds later. `loadProxyStatus` now
+  retries across a ~37s wake window (0/2/5/10/20s, abort-aware) and
+  says "Waking the server…" meanwhile; error only after all attempts.
+
 ## 2026-12-24 — Compact playback panel
 
 - Source/Subtitles/Quality are collapsed summary rows expanding on tap

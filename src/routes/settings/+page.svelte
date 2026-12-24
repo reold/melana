@@ -69,6 +69,7 @@
 
   let proxyStatus = $state<ProxyStatus | null>(null);
   let proxyLoading = $state(true);
+  let proxyWaking = $state(false);
   let proxyError = $state<string | null>(null);
   let proxyController: AbortController | null = null;
 
@@ -148,17 +149,47 @@
     const controller = new AbortController();
     proxyController = controller;
     proxyLoading = true;
+    proxyWaking = false;
     proxyError = null;
 
     try {
-      const response = await fetch(proxyOrigin, {
-        signal: controller.signal,
-        headers: { Accept: "application/json" },
-      });
-      if (!response.ok) {
-        throw new Error("server check failed");
+      // The server sleeps when idle and can refuse/502 the first
+      // request(s) while waking (measured ~12s cold vs ~0.5s warm).
+      // Retry across a wake window instead of failing on attempt one.
+      let raw: any = null;
+      let lastReason: unknown = null;
+      for (const delayMs of [0, 2000, 5000, 10000, 20000]) {
+        if (delayMs) {
+          proxyWaking = true;
+          await new Promise<void>((resolve) => {
+            const timer = setTimeout(resolve, delayMs);
+            controller.signal.addEventListener(
+              "abort",
+              () => {
+                clearTimeout(timer);
+                resolve();
+              },
+              { once: true },
+            );
+          });
+          if (controller.signal.aborted) return;
+        }
+        try {
+          const response = await fetch(proxyOrigin, {
+            signal: controller.signal,
+            headers: { Accept: "application/json" },
+          });
+          if (!response.ok) {
+            throw new Error("server check failed");
+          }
+          raw = await response.json();
+          break;
+        } catch (reason) {
+          if (controller.signal.aborted) return;
+          lastReason = reason;
+        }
       }
-      const raw: any = await response.json();
+      if (raw == null) throw lastReason ?? new Error("server check failed");
 
       const num = (value: any): number =>
         typeof value === "number" && Number.isFinite(value) ? value : 0;
@@ -196,7 +227,10 @@
       console.error("Server check failed", reason);
       proxyError = "Couldn't check the server right now.";
     } finally {
-      if (!controller.signal.aborted) proxyLoading = false;
+      if (!controller.signal.aborted) {
+        proxyLoading = false;
+        proxyWaking = false;
+      }
     }
   }
 
@@ -343,7 +377,7 @@
         {#if proxyLoading && !proxyStatus}
           <div class="flex items-center gap-3 px-1 py-4 text-sm text-app-secondary-label" aria-live="polite">
             <span class="h-4 w-4 animate-spin rounded-full border-2 border-app-secondary-label border-t-transparent"></span>
-            Checking server…
+            {proxyWaking ? "Waking the server…" : "Checking server…"}
           </div>
         {:else if proxyError && !proxyStatus}
           <p class="px-1 py-4 text-sm text-apple-red">{proxyError}</p>
