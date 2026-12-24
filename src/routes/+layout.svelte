@@ -6,15 +6,53 @@
 
   let { children } = $props();
 
-  // Wake the Render proxier while the user browses the catalog.
-  // Cold start measured 2026-12-24: 14.79s first hit, 0.63s warm.
-  // preconnect alone does not start a spun-down instance.
-  onMount(() => {
-    const origin =
-      import.meta.env.PUBLIC_STREAM_PROXY_ORIGIN ||
-      "https://melana-rs.onrender.com";
-    fetch(`${origin}/`, { mode: "no-cors" }).catch(() => {});
+  // Login gate: Melana is unusable signed-out. Session is the shared
+  // .reold.top cookie from auth.reold.top (Google). Children (and the
+  // proxier wake-up) only run once /me confirms a session. A recent
+  // successful check is cached so a network blip doesn't lock out a
+  // signed-in user; a 401 always gates.
+  let authState = $state<"checking" | "authed" | "anon">("checking");
+  let GoogleSignin: any = $state(null);
+
+  onMount(async () => {
+    const mod = await import("reold-shared");
+    GoogleSignin = mod.GoogleSignin;
+    mod.processAuthFromUrl();
+    // Popup sign-in fills the shared store; unlock when it does.
+    mod.currentUser.subscribe((u: unknown) => {
+      if (u && authState === "anon") {
+        localStorage.setItem("melana-auth-ok", String(Date.now()));
+        authState = "authed";
+      }
+    });
+    try {
+      const res = await fetch("https://auth.reold.top/me", {
+        credentials: "include",
+      });
+      if (res.ok) {
+        localStorage.setItem("melana-auth-ok", String(Date.now()));
+        await mod.initAuth();
+        authState = "authed";
+      } else {
+        localStorage.removeItem("melana-auth-ok");
+        authState = "anon";
+      }
+    } catch {
+      const hint = Number(localStorage.getItem("melana-auth-ok") || 0);
+      authState = Date.now() - hint < 30 * 24 * 3600 * 1000 ? "authed" : "anon";
+    }
+    if (authState === "authed") {
+      // Wake the Render proxier while the user browses the catalog.
+      // Cold start measured 2026-12-24: 14.79s first hit, 0.63s warm.
+      // preconnect alone does not start a spun-down instance.
+      const origin =
+        import.meta.env.PUBLIC_STREAM_PROXY_ORIGIN ||
+        "https://melana-rs.onrender.com";
+      fetch(`${origin}/`, { mode: "no-cors" }).catch(() => {});
+    }
   });
+
+
 
   // Fallback per-route titles. Pages set their own <svelte:head> titles where
   // possible, but a page whose template uses two-way component bindings (e.g.
@@ -43,4 +81,26 @@
   <title>{fallbackTitle}</title>
 </svelte:head>
 
-{@render children()}
+{#if authState === "authed"}
+  {@render children()}
+{:else}
+  <main
+    class="flex min-h-dvh flex-col items-center justify-center bg-app-canvas px-6 text-center text-app-label"
+  >
+    <h1 class="text-6xl font-extrabold tracking-tight">Melana</h1>
+    <p class="mt-3 max-w-sm text-app-secondary-label">
+      Sign in with your Reold account to watch. One account across Melana,
+      Svara and reold.top.
+    </p>
+    <div class="mt-8">
+      {#if authState === "checking"}
+        <span
+          class="inline-block h-5 w-5 animate-spin rounded-full border-2 border-app-secondary-label border-t-transparent"
+          aria-label="Checking sign-in"
+        ></span>
+      {:else if GoogleSignin}
+        <GoogleSignin />
+      {/if}
+    </div>
+  </main>
+{/if}
