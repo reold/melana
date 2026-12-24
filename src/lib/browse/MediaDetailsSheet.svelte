@@ -13,7 +13,7 @@
   import { onMount } from "svelte";
   import { fade, fly } from "svelte/transition";
   import { cubicOut } from "svelte/easing";
-  import { pullStart, pullMove, pullEnd, type PullState } from "./sheet-pull";
+  import { pullStart, pullMove, pullEnd, dragStart, dragMove, dragEnd, type PullState, type DragState } from "./sheet-pull";
 
   interface Props {
     item: MediaSummary | null;
@@ -117,51 +117,122 @@
     return () => window.removeEventListener("keydown", handleKeydown);
   });
 
-  // Pull-to-close from the scroll content itself. The scroll container is
-  // data-svaul-drawer-no-drag so inner scroll is always native (removing
-  // that flag let svaul capture every touch and broke scrolling). This
-  // action only takes over a deliberate pull-down at scrollTop 0, drags
-  // the drawer with the finger, and closes past the threshold/flick.
-  function pullToClose(node: HTMLElement) {
-    let state: PullState | null = null;
+  // Body drag for the sheet. The scroll container is
+  // data-svaul-drawer-no-drag so svaul never captures touches (removing
+  // that flag broke inner scrolling); this action owns vertical drags:
+  // - Compact snap (~half height): dragging the body up expands,
+  //   dragging down dismisses — same as dragging the header. Inner
+  //   scrolling starts once expanded, like native sheets.
+  // - Expanded: inner scroll wins; only a deliberate pull-down at
+  //   scrollTop 0 engages, drags the sheet, and closes past the
+  //   threshold/flick.
+  // Horizontal gestures (cast carousel) are never claimed.
+  function sheetDrag(node: HTMLElement) {
+    let pull: PullState | null = null;
+    let drag: DragState | null = null;
+    let expandedAtStart = false;
     let drawer: HTMLElement | null = null;
     let baseTransform = "";
+    let suppressClick = false;
+    const applyDrag = (dy: number) => {
+      if (!drawer) return;
+      // Don't drag above the expanded snap point.
+      const minDy = -(expandedSnapPoint - compactSnapPoint) * window.innerHeight;
+      const clamped = Math.max(minDy, dy);
+      drawer.style.transition = "none";
+      drawer.style.transform = `${baseTransform} translate3d(0, ${clamped}px, 0)`;
+    };
+    const snapBack = () => {
+      if (!drawer) return;
+      drawer.style.transition = "transform 240ms cubic-bezier(0.32, 0.72, 0, 1)";
+      drawer.style.transform = baseTransform;
+    };
     const onStart = (e: TouchEvent) => {
       const t = e.touches[0];
-      state = pullStart(t.clientX, t.clientY, node.scrollTop, e.timeStamp);
+      expandedAtStart = isExpanded;
       drawer = node.closest<HTMLElement>("[data-svaul-drawer]");
       baseTransform = drawer?.style.transform ?? "";
+      pull = expandedAtStart ? pullStart(t.clientX, t.clientY, node.scrollTop, e.timeStamp) : null;
+      drag = expandedAtStart ? null : dragStart(t.clientX, t.clientY, e.timeStamp);
     };
     const onMove = (e: TouchEvent) => {
-      if (!state) return;
       const t = e.touches[0];
-      if (pullMove(state, t.clientX, t.clientY, node.scrollTop, e.timeStamp) !== "pull") return;
-      e.preventDefault();
-      if (drawer) {
-        drawer.style.transition = "none";
-        drawer.style.transform = `${baseTransform} translate3d(0, ${state.dy}px, 0)`;
+      if (drag) {
+        if (dragMove(drag, t.clientX, t.clientY, e.timeStamp) !== "drag") return;
+        e.preventDefault();
+        suppressClick = true;
+        applyDrag(drag.dy);
+      } else if (pull) {
+        if (pullMove(pull, t.clientX, t.clientY, node.scrollTop, e.timeStamp) !== "pull") return;
+        e.preventDefault();
+        suppressClick = true;
+        applyDrag(pull.dy);
       }
     };
     const onEnd = () => {
-      if (!state) return;
-      const verdict = pullEnd(state);
-      state = null;
-      if (verdict === "close") { open = false; return; }
-      if (drawer) {
-        drawer.style.transition = "transform 240ms cubic-bezier(0.32, 0.72, 0, 1)";
-        drawer.style.transform = baseTransform;
+      if (drag) {
+        const verdict = dragEnd(drag);
+        drag = null;
+        if (verdict === "expand") {
+          // svaul transitions from the live inline transform to the
+          // expanded snap offset when the bound point changes.
+          activeSnapPoint = expandedSnapPoint;
+        } else if (verdict === "close") {
+          open = false;
+        } else snapBack();
+      } else if (pull) {
+        const verdict = pullEnd(pull);
+        pull = null;
+        if (verdict === "close") open = false;
+        else snapBack();
       }
+      if (suppressClick) setTimeout(() => (suppressClick = false), 350);
+    };
+    // A drag that started on a button must not fire its click on release.
+    const onClick = (e: MouseEvent) => {
+      if (!suppressClick) return;
+      e.preventDefault();
+      e.stopPropagation();
+      suppressClick = false;
     };
     node.addEventListener("touchstart", onStart, { passive: true });
     node.addEventListener("touchmove", onMove, { passive: false });
     node.addEventListener("touchend", onEnd, { passive: true });
     node.addEventListener("touchcancel", onEnd, { passive: true });
+    node.addEventListener("click", onClick, true);
     return { destroy() {
       node.removeEventListener("touchstart", onStart);
       node.removeEventListener("touchmove", onMove);
       node.removeEventListener("touchend", onEnd);
       node.removeEventListener("touchcancel", onEnd);
+      node.removeEventListener("click", onClick, true);
     }};
+  }
+
+  // Backdrop fade synced to the sheet's live position: opacity and
+  // blur track how open the sheet is (full at the compact snap point,
+  // gone when closed), so open, close and every drag — header or
+  // body — fade the backdrop in step instead of snapping it off when
+  // the drawer unmounts. Runs for the overlay's whole lifetime, which
+  // includes the close animation.
+  function backdropSync(node: HTMLElement) {
+    let raf = 0;
+    const tick = () => {
+      const drawer = document.querySelector<HTMLElement>("[data-svaul-drawer]");
+      let factor = 0;
+      if (drawer && window.innerHeight > 0) {
+        const openness = 1 - drawer.getBoundingClientRect().top / window.innerHeight;
+        factor = Math.min(1, Math.max(0, openness / compactSnapPoint));
+      }
+      node.style.transition = "none";
+      node.style.opacity = String(factor);
+      const blur = `blur(${(4 * factor).toFixed(2)}px)`;
+      node.style.backdropFilter = blur;
+      node.style.setProperty("-webkit-backdrop-filter", blur);
+      raf = requestAnimationFrame(tick);
+    };
+    raf = requestAnimationFrame(tick);
+    return { destroy() { cancelAnimationFrame(raf); } };
   }
 
   function watchTitle() {
@@ -435,7 +506,7 @@
     class="flex h-dvh min-h-0 max-h-dvh flex-col overflow-hidden rounded-t-[24px] border border-app-separator bg-app-surface text-app-label shadow-2xl"
   >
     {#snippet overlay(props)}
-      <div {...props} class="fixed inset-0 bg-black/70 backdrop-blur-sm"></div>
+      <div {...props} use:backdropSync class="sheet-backdrop fixed inset-0"></div>
     {/snippet}
 
     {#snippet handle(props)}
@@ -475,9 +546,17 @@
       </div>
     {/snippet}
 
-    <!-- data-svaul-drawer-no-drag: inner scroll must stay native.
-         Pull-to-close at the very top is handled by pullToClose. -->
-    <div data-svaul-drawer-no-drag use:pullToClose class="min-h-0 flex-1 touch-pan-y overflow-y-auto overscroll-contain">
+    <!-- data-svaul-drawer-no-drag: svaul must not capture body touches.
+         sheetDrag owns vertical body drags: at the compact snap point
+         the body drags the sheet (touch-pan-x leaves vertical moves to
+         JS while the cast carousel still scrolls horizontally); once
+         expanded, native inner scroll takes over (touch-pan-y) except
+         pull-to-close at the very top. -->
+    <div
+      data-svaul-drawer-no-drag
+      use:sheetDrag
+      class="min-h-0 flex-1 overflow-y-auto overscroll-contain {isExpanded ? 'touch-pan-y' : 'touch-pan-x'}"
+    >
       {#if shown}
         <div class="px-5 pb-6">
           <div class="flex gap-4">
@@ -695,6 +774,13 @@
   }
   .no-scrollbar::-webkit-scrollbar {
     display: none;
+  }
+
+  /* Dim + blur are driven per-frame by backdropSync from the sheet's
+     live position; start invisible so there's no flash before it runs. */
+  .sheet-backdrop {
+    background: rgb(0 0 0 / 0.7);
+    opacity: 0;
   }
 
   .safe-footer {

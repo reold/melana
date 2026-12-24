@@ -236,3 +236,16 @@ always after 5s (proxier returns race-to-enough, fuller list from cache).
 Source switch (manual + auto-failover) snapshots position, play/pause,
 volume/mute, quality height (nearest rendition on new source, Auto stays
 Auto), subtitle language/off + delay, restored best-effort.
+
+## Sheet body drag + backdrop fade (2026-12-24)
+Details sheet at the compact snap point: the body now drags the sheet
+(up expands, down dismisses) instead of only the header — body is
+touch-pan-x at compact so vertical moves reach sheetDrag while the
+cast carousel still scrolls horizontally; expanded keeps native inner
+scroll (touch-pan-y) with pull-to-close only at scrollTop 0. Gesture
+decisions live in sheet-pull.ts (drag*/pull*), click after an engaged
+drag is suppressed. Backdrop dim/blur are driven per-frame
+(backdropSync) from the sheet's live position — full at compact, zero
+closed — so open/close/header-drag/body-drag all fade in step; before,
+svaul kept the snap overlay at opacity 1 through close and the blur
+vanished instantly on unmount.
