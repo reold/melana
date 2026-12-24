@@ -26,6 +26,7 @@
   } from "$lib/browse/filters";
   import { CatalogState } from "$lib/catalog/catalog-state.svelte";
   import { readPageScrollY, restorePageScrollY } from "$lib/state/scroll";
+  import { registerOverlay } from "$lib/state/overlay-back";
   import type { MediaSummary } from "$lib/tmdb/types";
   import type { PageData } from "./$types";
 
@@ -101,6 +102,50 @@
       catalog: catalog.snapshot(),
     };
   }
+
+  // Sheet and mobile search each own a history entry, so Back closes the
+  // topmost one instead of leaving Browse. Transitions only: the initial
+  // closed state must not consume an entry a restored sheet is adopting.
+  const detailsOverlay = registerOverlay("browse-details", {
+    open: () => (detailsOpen = true),
+    close: () => (detailsOpen = false),
+  });
+  let detailsWasOpen = false;
+  $effect(() => {
+    if (detailsOpen === detailsWasOpen) return;
+    detailsWasOpen = detailsOpen;
+    if (detailsOpen) {
+      detailsOverlay.opened();
+    } else {
+      detailsOverlay.closed();
+      // A sheet closed by Back (or any UI close) must not resurrect from
+      // the restore snapshot on a later return to this entry.
+      browseViewState.write(captureViewState());
+    }
+  });
+
+  const searchOverlay = registerOverlay("browse-search", {
+    open: () => openSearch(),
+    close: () => closeSearch(),
+  });
+  let searchWasOpen = false;
+  $effect(() => {
+    if (searchOpen === searchWasOpen) return;
+    searchWasOpen = searchOpen;
+    if (searchOpen) searchOverlay.opened();
+    else searchOverlay.closed();
+  });
+
+  // Escape closes the mobile search panel (unless the sheet is on top of
+  // it — then Escape belongs to the sheet).
+  $effect(() => {
+    if (!searchOpen || detailsOpen) return;
+    function handleKeydown(event: KeyboardEvent) {
+      if (event.key === "Escape") closeSearch();
+    }
+    window.addEventListener("keydown", handleKeydown);
+    return () => window.removeEventListener("keydown", handleKeydown);
+  });
 
   // A changed query/filter/sort starts a new catalog generation. The controller
   // aborts all work from the old generation before a replacement can commit.
@@ -348,6 +393,7 @@
           options={[...SORT_OPTIONS]}
           bind:value={sortBy}
           triggerIcon={sortIcon}
+          overlayId="browse-sort"
         />
       {/if}
 

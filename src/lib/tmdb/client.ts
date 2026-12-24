@@ -43,9 +43,7 @@ export class TmdbError extends Error {
 
 function requireApiKey(): string {
   if (!PUBLIC_TMDB_API_KEY) {
-    throw new Error(
-      "Missing PUBLIC_TMDB_API_KEY. Add it to your public build environment.",
-    );
+    throw new Error("Titles are unavailable right now.");
   }
   return PUBLIC_TMDB_API_KEY;
 }

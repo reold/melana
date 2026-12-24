@@ -74,3 +74,25 @@ Check: `bun run check`.
 
 ## Auth gate (2026-12-24)
 Melana is gated behind Reold Google sign-in: `src/routes/+layout.svelte` checks `https://auth.reold.top/me` with the shared `.reold.top` session cookie and renders only a sign-in screen signed-out (children/proxier wake-up run only authed; 30-day localStorage hint covers network blips, 401 always gates). GoogleSignin from reold-shared (pinned in package.json), also in Settings > Account. Client-side gate only — proxier API is not auth-enforced.
+
+## 2026-12-24 — Back navigation + human-level copy
+
+- Overlays own history entries (`src/lib/state/overlay-back.ts`, stack in
+  `page.state.overlayStack`, view-state token preserved): details sheet,
+  mobile search, every Dropdown menu, and the community-subtitles panel.
+  Back closes the topmost overlay only; UI closes consume the entry
+  (deferred 250ms so a same-beat overlay swap reuses it; navigating away in
+  the window rewrites the entry so nothing resurrects). Closing the sheet
+  rewrites the browse restore snapshot closed. Desktop sheet + mobile
+  search gained Escape. Watch/Settings Back buttons close an open
+  menu/panel first; deep-link fallback to /browse now replaces the entry
+  (no Watch↔Browse back loop). Root / no longer uses the prerendered
+  `location.href` redirect (back-trap): `+page.svelte` goto-replaces to
+  /browse, and the layout auth gate renders it only signed-in.
+- Copy rule (standing, also in AGENTS.md): user-facing strings are
+  human-level, high-level only — no developer info in the UI (no proxy/
+  server/provider names, cache/pool/latency stats, commit hashes/messages,
+  raw error codes or upstream messages). Settings Server stats → Playback
+  Ready/Unavailable; Version → About "last updated …"; playback choices are
+  "Option N", subtitle sources "Included/Community subtitles"; all errors
+  are plain human sentences (detail goes to console).

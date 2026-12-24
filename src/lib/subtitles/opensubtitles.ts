@@ -85,7 +85,7 @@ async function responseError(
   let detail: string | null = null;
 
   if (response.status >= 300 && response.status < 400) {
-    detail = "The subtitle proxy returned a redirect instead of the expected response.";
+    detail = "redirect response";
   } else if (response.headers.get("content-type")?.toLowerCase().includes("json")) {
     const payload: unknown = await response.json().catch(() => null);
     if (isJsonObject(payload)) {
@@ -95,8 +95,9 @@ async function responseError(
     }
   }
 
-  const message = `OpenSubtitles ${operation} failed (${response.status})`;
-  return new Error(detail ? `${message}: ${detail}` : message);
+  // Detail stays in the console; users only ever see human-level copy.
+  console.error(`Subtitle ${operation} failed (${response.status})`, detail);
+  return new Error("Subtitle search didn't work. Try again.");
 }
 
 async function readJsonObject(
@@ -105,10 +106,10 @@ async function readJsonObject(
 ): Promise<JsonObject> {
   try {
     const payload: unknown = await response.json();
-    if (!isJsonObject(payload)) throw new Error("Expected a JSON object.");
+    if (!isJsonObject(payload)) throw new Error("Subtitle search didn't work. Try again.");
     return payload;
   } catch {
-    throw new Error(`OpenSubtitles ${operation} returned an invalid JSON response.`);
+    throw new Error("Subtitle search didn't work. Try again.");
   }
 }
 
@@ -120,7 +121,7 @@ async function readJsonObject(
 function normalizeProxySubtitleFileUrl(link: unknown): string {
   const value = nonEmptyString(link);
   if (!value) {
-    throw new Error("OpenSubtitles download did not return a subtitle file link.");
+    throw new Error("Those subtitles couldn't be loaded. Try another one.");
   }
 
   let fileUrl: URL;
@@ -129,7 +130,7 @@ function normalizeProxySubtitleFileUrl(link: unknown): string {
     fileUrl = new URL(value, `${proxyOrigin}/`);
     expectedEndpoint = new URL(SUBTITLE_FILE_ENDPOINT);
   } catch {
-    throw new Error("OpenSubtitles download returned an invalid subtitle file link.");
+    throw new Error("Those subtitles couldn't be loaded. Try another one.");
   }
 
   if (
@@ -138,7 +139,7 @@ function normalizeProxySubtitleFileUrl(link: unknown): string {
     !fileUrl.searchParams.get("url")
   ) {
     throw new Error(
-      "OpenSubtitles download returned a subtitle file link outside the configured proxy.",
+      "Those subtitles couldn't be loaded. Try another one.",
     );
   }
 

@@ -102,6 +102,18 @@
     shown?.rating === null || !shown ? null : shown.rating.toFixed(1),
   );
 
+  // Escape closes the sheet. The mobile drawer handles its own gestures;
+  // the desktop side drawer had no keyboard close at all. Setting `open`
+  // false is enough — the owner consumes the sheet's history entry.
+  $effect(() => {
+    if (!open) return;
+    function handleKeydown(event: KeyboardEvent) {
+      if (event.key === "Escape") open = false;
+    }
+    window.addEventListener("keydown", handleKeydown);
+    return () => window.removeEventListener("keydown", handleKeydown);
+  });
+
   function watchTitle() {
     if (!shown) return;
     const query = new URLSearchParams({

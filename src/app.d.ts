@@ -12,6 +12,12 @@ declare global {
 			 * and anything added later) by the entry the user returns to.
 			 */
 			viewStateToken?: string;
+			/**
+			 * Ids of overlays (sheet/search/menus) open on this history entry,
+			 * owned by `$lib/state/overlay-back` so Back closes the topmost
+			 * overlay instead of leaving the page.
+			 */
+			overlayStack?: string[];
 		}
 		// interface Platform {}
 	}

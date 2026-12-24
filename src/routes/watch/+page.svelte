@@ -21,6 +21,10 @@
   } from "$lib/streaming/cast";
   import { attachHls, type HlsAttachment, type HlsQuality, type HlsQualitySelection } from "$lib/streaming/hls";
   import Dropdown, { type DropdownOption } from "$lib/common/Dropdown.svelte";
+  import {
+    closeTopOverlay,
+    registerOverlay,
+  } from "$lib/state/overlay-back";
   import { fetchMediaDetails, tmdbPosterUrl } from "$lib/tmdb/client";
   import type { MediaDetails, MediaSummary, MediaType } from "$lib/tmdb/types";
   import { parseSubtitles, type SubtitleCue } from "$lib/subtitles/parser";
@@ -169,9 +173,20 @@
         });
       }
     }
+    const included = [...serversWithTracks.values()].map((s, index, all) => ({
+      ...s,
+      label:
+        all.length > 1
+          ? `Included subtitles ${index + 1}`
+          : "Included subtitles",
+    }));
     return [
-      ...serversWithTracks.values(),
-      { key: "opensubtitles", kind: "opensubtitles", label: "OpenSubtitles" },
+      ...included,
+      {
+        key: "opensubtitles",
+        kind: "opensubtitles",
+        label: "Community subtitles",
+      },
     ];
   });
 
@@ -215,7 +230,7 @@
     return sourceTracks.map((t) => ({
       label:
         typeof t.downloads === "number"
-          ? `${t.label} · ${t.downloads.toLocaleString()} ↓`
+          ? `${t.label} · ${t.downloads.toLocaleString()} downloads`
           : t.label,
       value: t.id,
     }));
@@ -281,8 +296,9 @@
     }
     const preferred = preferredTrackForSource(key);
     selectedTrackId = preferred ? preferred.id : null;
-    // Opening OpenSubtitles surfaces the inline search panel.
-    if (key === "opensubtitles") osExpanded = true;
+    // Community subtitles surface the inline search panel; any other
+    // source collapses it.
+    osExpanded = key === "opensubtitles";
   }
 
   function selectSubtitleFile(id: string) {
@@ -297,6 +313,20 @@
   let osError = $state<string | null>(null);
   let osExpanded = $state(false);
   let osHasSearched = $state(false);
+
+  // The community-subtitles panel owns a history entry: Back collapses it
+  // (keeping the chosen source and subtitles) before leaving the page.
+  const osOverlay = registerOverlay("watch-opensubtitles", {
+    open: () => (osExpanded = true),
+    close: () => (osExpanded = false),
+  });
+  let osWasExpanded = false;
+  $effect(() => {
+    if (osExpanded === osWasExpanded) return;
+    osWasExpanded = osExpanded;
+    if (osExpanded) osOverlay.opened();
+    else osOverlay.closed();
+  });
   let osSearchController: AbortController | null = null;
   let osSearchRequestId = 0;
 
@@ -310,8 +340,8 @@
   // Dropdown option lists (label ≠ value so the shared component can render
   // pretty names while the underlying state stays a code / id / number).
   const serverOptions = $derived.by((): DropdownOption[] =>
-    (streamResult?.streams ?? []).map((s) => ({
-      label: s.name,
+    (streamResult?.streams ?? []).map((s, index) => ({
+      label: `Option ${index + 1}`,
       value: s.name,
       icon: s.tracks.length > 0 ? captionsIcon : undefined,
     })),
@@ -649,7 +679,9 @@
       })
       .catch((reason: unknown) => {
         if (!controller.signal.aborted) {
-          error = reason instanceof Error ? reason.message : "Could not load this stream.";
+          console.error("Could not load playback options", reason);
+          error =
+            "We couldn't load this title. Check your connection and try again.";
         }
       })
       .finally(() => {
@@ -695,7 +727,7 @@
       el.addEventListener("pause", stopAutoPlay, { once: true });
       const onMp4Error = () =>
         handleFatalStreamError(
-          "This browser cannot decode the selected stream format.",
+          "This option can't play in your browser. Try another playback option.",
         );
       el.addEventListener("error", onMp4Error);
       if (el.readyState >= 2) tryPlay();
@@ -712,7 +744,8 @@
     }
 
     if (src.type === "dash") {
-      error = "DASH streams are not yet supported in this player. Try another server.";
+      error =
+        "This option can't play in your browser. Try another playback option.";
       return;
     }
 
@@ -799,7 +832,8 @@
       }
     } catch (reason: unknown) {
       if (!controller.signal.aborted && searchRequestId === osSearchRequestId) {
-        osError = reason instanceof Error ? reason.message : "Search failed.";
+        console.error("Subtitle search failed", reason);
+        osError = "Subtitle search didn't work. Try again.";
       }
     } finally {
       if (searchRequestId === osSearchRequestId) {
@@ -905,16 +939,23 @@
     } catch (reason) {
       // User cancelling the device picker is not an error worth showing.
       const message = reason instanceof Error ? reason.message : String(reason);
-      if (!/cancel/i.test(message)) castError = `Cast failed: ${message}`;
+      if (!/cancel/i.test(message)) {
+        console.error("Casting failed", reason);
+        castError = "Couldn't start casting. Try again.";
+      }
     }
   }
 
   function leaveWatch() {
+    // Like the browser Back button: dismiss an open menu/panel first.
+    if (closeTopOverlay()) return;
     if (cameFromBrowse) {
       history.back();
       return;
     }
-    void goto(resolve("/browse"));
+    // Deep-linked here: replace this entry so browser Back from Browse
+    // does not return to Watch in a loop.
+    void goto(resolve("/browse"), { replaceState: true });
   }
 </script>
 
@@ -973,7 +1014,7 @@
           </svg>
         </button>
         <section class="rounded-2xl border border-apple-red/50 bg-apple-red/10 p-6">
-          <h1 class="text-xl font-bold">Invalid watch link</h1>
+          <h1 class="text-xl font-bold">This link isn't valid</h1>
           <p class="mt-2 text-app-secondary-label">Choose a title from Browse and press Play to start watching.</p>
         </section>
       </div>
@@ -985,11 +1026,11 @@
         {#if loading}
           <div class="flex h-full items-center justify-center gap-3 text-app-secondary-label" aria-live="polite">
             <span class="h-5 w-5 animate-spin rounded-full border-2 border-app-secondary-label border-t-transparent"></span>
-            Finding a stream…
+            Finding your video…
           </div>
         {:else if error}
           <div class="flex h-full flex-col items-center justify-center px-6 text-center">
-            <p class="font-bold text-apple-red">Unable to load video</p>
+            <p class="font-bold text-apple-red">Couldn't load this video</p>
             <p class="mt-2 max-w-md text-sm text-app-secondary-label">{error}</p>
           </div>
         {:else if source}
@@ -1003,7 +1044,7 @@
             poster={displayPoster ?? undefined}
             aria-label={`Watch ${displayTitle}`}
           >
-            Your browser does not support HTML5 video.
+            Your browser can't play this video.
           </video>
         {/if}
       </div>
@@ -1065,6 +1106,7 @@
                       options={serverOptions}
                       value={selectedServerName}
                       onChange={(name) => (selectedServerName = name)}
+                      overlayId="watch-playback-option"
                     />
                   </div>
 
@@ -1080,6 +1122,7 @@
                         options={qualityOptions}
                         value={selectedQuality === "auto" ? "auto" : String(selectedQuality)}
                         onChange={selectQuality}
+                        overlayId="watch-quality"
                       />
                     </div>
                   {/if}
@@ -1092,12 +1135,14 @@
                       options={seasonOptions}
                       value={String(season)}
                       onChange={(v) => selectSeason(Number(v))}
+                      overlayId="watch-season"
                     />
 
                     <Dropdown
                       options={episodeOptions}
                       value={String(episode)}
                       onChange={(v) => (episode = Number(v))}
+                      overlayId="watch-episode"
                     />
 
                     {#if detailsLoading}
@@ -1108,7 +1153,7 @@
               </div>
             {:else}
               <div class="rounded-2xl border border-app-separator bg-app-surface p-4 flex items-center justify-center h-full text-app-secondary-label">
-                Loading stream servers…
+                Loading playback options…
               </div>
             {/if}
           </div>
@@ -1127,7 +1172,8 @@
                   options={subtitleSourceOptions}
                   value={selectedSubtitleSourceKey}
                   onChange={selectSubtitleSource}
-                  triggerLabelClass="max-w-[10rem]"
+                  triggerLabelClass="max-w-[12rem]"
+                  overlayId="watch-subtitle-source"
                 />
 
                 {#if selectedSubtitleSource}
@@ -1138,13 +1184,14 @@
                       value={selectedTrackId ?? ""}
                       onChange={selectSubtitleFile}
                       triggerLabelClass="max-w-[16rem]"
+                      overlayId="watch-subtitle-file"
                     />
                   {:else if selectedSubtitleSource.kind === "opensubtitles"}
                     <span class="text-xs font-semibold text-app-secondary-label">
-                      {osSearching ? "Searching…" : osHasSearched ? "No files" : "Search below"}
+                      {osSearching ? "Searching…" : osHasSearched ? "No subtitles yet" : "Search below"}
                     </span>
                   {:else}
-                    <span class="text-xs font-semibold text-app-secondary-label">No files</span>
+                    <span class="text-xs font-semibold text-app-secondary-label">No subtitles</span>
                   {/if}
                 {/if}
 
@@ -1182,14 +1229,16 @@
                 {/if}
               </div>
 
-              <!-- OpenSubtitles search, only relevant while that source is picked -->
-              {#if selectedSubtitleSource?.kind === "opensubtitles"}
+              <!-- Community subtitle search, shown while that source is picked
+                   and the panel has not been collapsed with Back -->
+              {#if selectedSubtitleSource?.kind === "opensubtitles" && osExpanded}
                 <div class="mt-4 space-y-3 border-t border-app-separator pt-3">
                   <div class="flex flex-wrap items-center gap-3">
                     <Dropdown
                       options={languageOptions}
                       value={osLanguage}
                       onChange={(code) => (osLanguage = code)}
+                      overlayId="watch-subtitle-language"
                     />
 
                     <button

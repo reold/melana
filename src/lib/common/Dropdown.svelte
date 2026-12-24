@@ -1,6 +1,7 @@
 <script lang="ts">
   import type { Snippet } from "svelte";
   import { portal } from "./portal";
+  import { registerOverlay } from "$lib/state/overlay-back";
 
   export type DropdownOption =
     | string
@@ -17,6 +18,12 @@
     stretch?: boolean;
     /** Extra classes applied to the trigger's label text (e.g. truncation limits). */
     triggerLabelClass?: string;
+    /**
+     * Stable id for this menu's history entry, so Back closes the menu and
+     * returning to its entry after a remount reopens it. Callers pass a
+     * role name ("watch-season"); the default is unique per instance.
+     */
+    overlayId?: string;
   }
 
   function optionLabel(option: DropdownOption): string {
@@ -47,6 +54,7 @@
     onChange = () => {},
     stretch = false,
     triggerLabelClass = "",
+    overlayId,
   }: Props = $props();
 
   /** Distance between trigger and menu, and the minimum gap to a viewport edge. */
@@ -57,6 +65,25 @@
   const ESTIMATED_MENU_HEIGHT = 168;
 
   let open = $state(false);
+
+  // The open menu owns a history entry: Back closes it instead of leaving
+  // the page, and every UI close (select, outside tap, scroll, Escape)
+  // consumes that entry. Transitions only — the initial closed state must
+  // not touch an entry this menu is about to adopt.
+  const overlay = registerOverlay(
+    overlayId ?? `dropdown-${Math.random().toString(36).slice(2)}`,
+    {
+      open: () => (open = true),
+      close: () => (open = false),
+    },
+  );
+  let overlayWasOpen = false;
+  $effect(() => {
+    if (open === overlayWasOpen) return;
+    overlayWasOpen = open;
+    if (open) overlay.opened();
+    else overlay.closed();
+  });
   let triggerEl = $state<HTMLButtonElement | null>(null);
   let anchorEl = $state<HTMLElement | null>(null);
   let menuEl = $state<HTMLElement | null>(null);

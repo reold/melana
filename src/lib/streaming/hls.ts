@@ -88,7 +88,7 @@ export function attachHls(
   if (canNativeHls && (isAppleTouch || !Hls.isSupported())) {
     const onError = () => {
       options.onFatalError?.(
-        "This browser cannot decode the selected stream format.",
+        "This option can't play in your browser. Try another playback option.",
       );
     };
     video.addEventListener("error", onError);
@@ -171,7 +171,7 @@ export function attachHls(
       // Do not call startLoad repeatedly in the error callback. It creates a
       // request storm against the edge proxy when an upstream fragment stalls.
       if (networkRecoveryAttempts >= 2) {
-        options.onFatalError?.("The stream connection failed after two retries.");
+        options.onFatalError?.("Playback kept dropping. Check your connection and try again.");
         return;
       }
       const delay = networkRecoveryAttempts === 0 ? 1_000 : 3_000;
@@ -186,7 +186,7 @@ export function attachHls(
 
     if (data.type === Hls.ErrorTypes.MEDIA_ERROR) {
       if (mediaRecoveryAttempts >= 1) {
-        options.onFatalError?.("This browser cannot decode the selected stream format.");
+        options.onFatalError?.("This option can't play in your browser. Try another playback option.");
         return;
       }
       mediaRecoveryAttempts += 1;
@@ -194,7 +194,7 @@ export function attachHls(
       return;
     }
 
-    options.onFatalError?.("The video stream could not be loaded.");
+    options.onFatalError?.("This video couldn't be loaded. Try another playback option.");
   });
 
   // Keep the previous playback behaviour: begin when the browser has enough

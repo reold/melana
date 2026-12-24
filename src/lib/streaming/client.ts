@@ -396,14 +396,14 @@ export async function getStream(
     // For the new unified endpoint:
     // 400 -> invalid id, 502 -> both providers failed (body {streams:[]})
     // Mirror old error handling but surface status.
-    throw new StreamError(`The stream service returned ${response.status}.`);
+    throw new StreamError("We couldn't load this title. Try again.");
   }
 
   let payload: any;
   try {
     payload = await response.json();
   } catch {
-    throw new StreamError("The stream service returned an invalid response.");
+    throw new StreamError("We couldn't load this title. Try again.");
   }
 
   if (payload && typeof payload === "object" && Array.isArray(payload.streams)) {
@@ -438,7 +438,7 @@ export async function getStream(
 
     if (streams.length === 0) {
       throw new StreamError(
-        "No playable video sources were returned for this title.",
+        "This title isn't available to watch right now.",
       );
     }
 
@@ -478,6 +478,6 @@ export async function getStream(
   }
 
   throw new StreamError(
-    "No playable video sources were returned for this title.",
+    "This title isn't available to watch right now.",
   );
 }
