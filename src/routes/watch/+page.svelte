@@ -89,6 +89,7 @@
       (s) => !failedServers.has(s.id) && s.type !== "dash",
     );
     if (next) {
+      captureSwitchState();
       error = null;
       switchedNotice = "That option didn't load, so we switched to the next one.";
       selectedServerId = next.id;
@@ -99,7 +100,8 @@
   }
 
   function selectServer(id: string) {
-    if (failedServers.has(id)) return;
+    if (failedServers.has(id) || id === selectedServerId) return;
+    captureSwitchState();
     switchedNotice = null;
     error = null;
     selectedServerId = id;
@@ -193,6 +195,32 @@
   let hlsQualities = $state<HlsQuality[]>([]);
   // Start pinned to the lowest rendition. Auto is available explicitly in the UI.
   let selectedQuality = $state<HlsQualitySelection>(0);
+  // Source-switch persistence: snapshot taken before switching option,
+  // restored best-effort on the new option (position, play/pause, volume,
+  // nearest quality rendition, subtitle language/off + delay).
+  interface SwitchSnapshot { time:number; paused:boolean; volume:number; muted:boolean;
+    qualityHeight:number|null; qualityAuto:boolean; subtitleLang:string|null; subtitleOff:boolean; delay:number }
+  let pendingRestore: SwitchSnapshot | null = null;
+  function captureSwitchState() {
+    if (!video || video.currentTime < 1) { pendingRestore = null; return; }
+    const q = selectedQuality === "auto" ? null : hlsQualities.find((x)=>x.id===selectedQuality);
+    pendingRestore = { time: video.currentTime, paused: video.paused, volume: video.volume,
+      muted: video.muted, qualityHeight: q?.height ?? null, qualityAuto: selectedQuality==="auto",
+      subtitleLang: selectedTrack ? languageName(selectedTrack.label) : null,
+      subtitleOff: !selectedTrack, delay: subtitleDelay };
+  }
+  function applyRestore(el: HTMLVideoElement) {
+    const snap = pendingRestore; if (!snap) return;
+    el.volume = snap.volume; el.muted = snap.muted;
+    const seek = () => {
+      if (snap.time > 2 && (!el.duration || snap.time < el.duration - 2)) {
+        try { el.currentTime = snap.time; } catch {}
+      }
+      if (snap.paused) el.pause(); else void el.play().catch(()=>{});
+    };
+    if (el.readyState >= 1) seek();
+    else el.addEventListener("loadedmetadata", seek, { once:true });
+  }
 
   const seasons = $derived(
     (details?.seasons ?? []).filter((item) => item.seasonNumber > 0),
@@ -610,7 +638,7 @@
     osExpanded = false;
     selectedSubtitleSourceKey = "";
     selectedTrackId = null;
-    subtitleDelay = 0;
+    subtitleDelay = pendingRestore?.delay ?? 0;
     subtitleAutoSelected = false;
     cuesMap = {};
 
@@ -623,6 +651,12 @@
   // Runs at most once per stream source so the user's manual choice sticks.
   $effect(() => {
     if (!streamResult || subtitleAutoSelected) return;
+    if (pendingRestore?.subtitleOff) { subtitleAutoSelected = true; return; }
+    if (pendingRestore?.subtitleLang) {
+      const match = includedSubtitleChoices.find(
+        (t) => t.label.toLowerCase() === pendingRestore!.subtitleLang!.toLowerCase());
+      if (match) { selectSubtitleTrack(match); subtitleAutoSelected = true; return; }
+    }
     const active = streamResult.streams.find(
       (s) => s.id === selectedServerId,
     );
@@ -867,7 +901,7 @@
         // Sparse result (<=1 source): refetch once in background and merge
         // new sources in. Existing stream objects keep identity, so the
         // playing source is not re-attached and position is preserved.
-        if (result.streams.length <= 1) {
+        {
           setTimeout(() => {
             if (controller.signal.aborted) return;
             void getStream(mediaType, idParam, season, episode, controller.signal, titleParam)
@@ -881,7 +915,7 @@
                 streamResult = { streams: [...streamResult.streams, ...fresh] };
               })
               .catch(() => {});
-          }, 4000);
+          }, 5000);
         }
       })
       .catch((reason: unknown) => {
@@ -908,7 +942,8 @@
     // attachHls reports the real starting quality (lowest rendition on
     // hls.js, Auto on native playback) via onQualityChange.
     hlsQualities = [];
-    selectedQuality = "auto";
+    selectedQuality = pendingRestore?.qualityAuto ? "auto" : selectedQuality;
+    applyRestore(el);
 
     // mp4 streams are played natively – no hls.js needed.
     // The file is proxied through the fast edge (spadik) with the per-stream origin.
@@ -922,7 +957,7 @@
       el.src = proxiedUrl;
       el.load();
 
-      let shouldAutoPlay = true;
+      let shouldAutoPlay = !pendingRestore?.paused;
       const tryPlay = () => {
         if (!shouldAutoPlay || !el.paused) return;
         void el.play().catch(() => {});
@@ -980,9 +1015,16 @@
 
     // HLS (m3u8) – use hls.js with origin-aware manifest proxy
     const attachment = attachHls(el, src.url, src.origin, {
-      initialQuality: "lowest",
+      initialQuality: pendingRestore?.qualityAuto ? "auto" : "lowest",
       onQualitiesChange: (qualities) => {
         hlsQualities = qualities;
+        // Nearest rendition to the pre-switch quality height.
+        const want = pendingRestore?.qualityHeight;
+        if (want && qualities.length) {
+          const nearest = [...qualities].sort((a,b)=>Math.abs(a.height-want)-Math.abs(b.height-want))[0];
+          if (nearest) { selectedQuality = nearest.id; hlsAttachment?.setQuality(nearest.id); }
+          if (pendingRestore) pendingRestore.qualityHeight = null;
+        }
       },
       onQualityChange: (quality) => {
         selectedQuality = quality;
