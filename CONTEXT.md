@@ -202,3 +202,10 @@ gained Try again (desktop + mobile). Quality Auto stays always shown
 (owner design). Known dead code left in place: SubtitleOverlay.svelte,
 castPlay/Pause/Seek + clearCatalogMemoryCache unused exports, Dropdown
 disabled-option and browse onSelect/onPlay props never passed.
+
+## Watch speed + source-switch persistence (2026-12-24)
+app.html inline wake ping to proxier before bundle loads; merge-refetch
+always after 5s (proxier returns race-to-enough, fuller list from cache).
+Source switch (manual + auto-failover) snapshots position, play/pause,
+volume/mute, quality height (nearest rendition on new source, Auto stays
+Auto), subtitle language/off + delay, restored best-effort.
