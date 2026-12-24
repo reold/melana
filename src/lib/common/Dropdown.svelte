@@ -5,7 +5,7 @@
 
   export type DropdownOption =
     | string
-    | { label: string; value: string; icon?: Snippet };
+    | { label: string; value: string; icon?: Snippet; disabled?: boolean };
 
   interface Props {
     options: DropdownOption[];
@@ -34,6 +34,9 @@
   }
   function optionIcon(option: DropdownOption): Snippet | undefined {
     return typeof option === "string" ? undefined : option.icon;
+  }
+  function optionDisabled(option: DropdownOption): boolean {
+    return typeof option !== "string" && option.disabled === true;
   }
 
   const displayLabel = $derived.by(() => {
@@ -127,6 +130,7 @@
   }
 
   function select(option: DropdownOption) {
+    if (optionDisabled(option)) return;
     const next = optionValue(option);
     value = next;
     onChange(next);
@@ -240,10 +244,12 @@
       <li role="presentation">
         <button
           type="button"
-          class="flex w-full items-center justify-between gap-3 px-3 py-2 text-left text-sm font-medium text-app-label transition-colors hover:bg-app-surface-hover"
+          class="flex w-full items-center justify-between gap-3 px-3 py-2 text-left text-sm font-medium text-app-label transition-colors hover:bg-app-surface-hover disabled:cursor-not-allowed disabled:opacity-45 disabled:hover:bg-transparent"
           class:bg-app-surface-hover={optionValue(option) === value}
           role="option"
           aria-selected={optionValue(option) === value}
+          aria-disabled={optionDisabled(option)}
+          disabled={optionDisabled(option)}
           onclick={() => select(option)}
         >
           <span class="flex min-w-0 items-center gap-1.5">

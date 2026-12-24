@@ -418,10 +418,12 @@
       </div>
     {/snippet}
 
-    <div
-      {...(isExpanded ? { 'data-svaul-drawer-no-drag': true } : {})}
-      class="min-h-0 flex-1 touch-pan-y overflow-y-auto overscroll-contain"
-    >
+    <!-- No data-svaul-drawer-no-drag here: svaul's gesture engine is
+         direction-aware — inner content scrolls normally, but a
+         pull-down at scrollTop 0 drags the sheet with the finger,
+         snapping back / to compact on a slow release and dismissing
+         on a flick. The old no-drag flag (expanded only) broke that. -->
+    <div class="min-h-0 flex-1 touch-pan-y overflow-y-auto overscroll-contain">
       {#if shown}
         <div class="px-5 pb-6">
           <div class="flex gap-4">

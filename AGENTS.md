@@ -6,7 +6,8 @@ Read CONTEXT.md first: architecture, deploy, and dated change log live there.
 
 - **User-facing copy is human-level, high-level only.** Never expose
   developer-level information in the UI: no internals or architecture
-  explanations, no proxy/server/provider names or jargon, no cache/pool/
+  explanations, no proxy/format jargon (cleaned playback-option names
+  with human hints are the one exception, per 2026-12-24), no cache/pool/
   latency stats, no commit hashes/messages, no raw error codes or upstream
   error text. Errors are plain human sentences ("Couldn't load this
   title. Try again."); technical detail goes to the console and to

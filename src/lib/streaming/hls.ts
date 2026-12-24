@@ -17,10 +17,12 @@ export type HlsQualitySelection = "auto" | number;
 
 export interface HlsAttachOptions {
   /**
-   * Start pinned to the lowest advertised rendition. This deliberately avoids
-   * an ABR up-switch while the proxy path is still warming up.
+   * "lowest" starts pinned to the lowest advertised rendition (hls.js
+   * path; avoids an ABR up-switch while the proxy path warms up).
+   * Native playback always starts on "auto" — the browser's own ABR
+   * is good there — and reports that via onQualityChange.
    */
-  initialQuality?: HlsQualitySelection;
+  initialQuality?: HlsQualitySelection | "lowest";
   onQualitiesChange?: (qualities: HlsQuality[]) => void;
   onQualityChange?: (quality: HlsQualitySelection) => void;
   onFatalError?: (message: string) => void;
@@ -31,10 +33,96 @@ export interface HlsAttachment {
   setQuality(quality: HlsQualitySelection): void;
 }
 
-function qualityLabel(level: any, index: number): string {
-  if (Number.isFinite(level?.height) && level.height > 0) return `${level.height}p`;
-  if (Number.isFinite(level?.width) && level.width > 0) return `${level.width}w`;
+/**
+ * Human quality label. Letterboxed renditions report heights like
+ * 266/534/800 for what viewers know as 360p/720p/1080p, so classify
+ * by width when it is known.
+ */
+function qualityLabelFor(width: number, height: number, index: number): string {
+  if (width >= 3840 || height >= 2160) return "4K";
+  if (width >= 2560) return "1440p";
+  if (width >= 1920) return "1080p";
+  if (width >= 1280) return "720p";
+  if (width >= 854) return "480p";
+  if (width >= 640) return "360p";
+  if (height > 0) return `${height}p`;
   return `Quality ${index + 1}`;
+}
+
+function qualityLabel(level: any, index: number): string {
+  return qualityLabelFor(
+    Number.isFinite(level?.width) ? level.width : 0,
+    Number.isFinite(level?.height) ? level.height : 0,
+    index,
+  );
+}
+
+/** Drop duplicate-height renditions (e.g. two 4K variants), keeping the highest bitrate. */
+function dedupeQualities(qualities: HlsQuality[]): HlsQuality[] {
+  const byLabel = new Map<string, HlsQuality>();
+  for (const quality of qualities) {
+    const existing = byLabel.get(quality.label);
+    if (!existing || quality.bitrate > existing.bitrate) {
+      byLabel.set(quality.label, quality);
+    }
+  }
+  return [...byLabel.values()];
+}
+
+export interface MasterVariant {
+  /** Playlist URI exactly as written in the master manifest. */
+  uri: string;
+  height: number;
+  width: number;
+  bandwidth: number;
+}
+
+/**
+ * Parse the variant list out of a master playlist. Native HLS (iOS)
+ * exposes no level API, so this is how the quality picker learns the
+ * renditions there; selecting one loads that variant playlist directly.
+ * Returns [] for media playlists (single rendition, nothing to pick).
+ */
+export function parseMasterVariants(manifestText: string): MasterVariant[] {
+  const lines = manifestText.split(/\r?\n/);
+  const variants: MasterVariant[] = [];
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i].trim();
+    if (!line.startsWith("#EXT-X-STREAM-INF:")) continue;
+    const attrs = line.slice("#EXT-X-STREAM-INF:".length);
+    const resolution = attrs.match(/RESOLUTION=(\d+)x(\d+)/i);
+    const bandwidth = attrs.match(/BANDWIDTH=(\d+)/i);
+    // The variant URI is the next non-empty, non-tag line.
+    let uri = "";
+    for (let j = i + 1; j < lines.length; j++) {
+      const next = lines[j].trim();
+      if (!next) continue;
+      if (!next.startsWith("#")) uri = next;
+      break;
+    }
+    if (!uri) continue;
+    variants.push({
+      uri,
+      width: resolution ? Number(resolution[1]) : 0,
+      height: resolution ? Number(resolution[2]) : 0,
+      bandwidth: bandwidth ? Number(bandwidth[1]) : 0,
+    });
+  }
+  return variants;
+}
+
+function variantQualities(variants: MasterVariant[]): HlsQuality[] {
+  return variants.map((variant, id) => ({
+    id,
+    label:
+      variant.width > 0 || variant.height > 0
+        ? qualityLabelFor(variant.width, variant.height, id)
+        : variant.bandwidth > 0
+          ? `${Math.round(variant.bandwidth / 1000)} kbps`
+          : `Quality ${id + 1}`,
+    height: variant.height,
+    bitrate: variant.bandwidth,
+  }));
 }
 
 /**
@@ -86,20 +174,100 @@ export function attachHls(
   const canNativeHls = !!video.canPlayType("application/vnd.apple.mpegurl");
 
   if (canNativeHls && (isAppleTouch || !Hls.isSupported())) {
-    const onError = () => {
-      options.onFatalError?.(
-        "This option can't play in your browser. Try another playback option.",
-      );
+    // Native HLS gives no manifest timeout control: a dead playlist
+    // usually errors fast, but a hung one (e.g. a redirect loop behind
+    // the proxy) can sit silent forever. Watchdog: if nothing is
+    // playable shortly after load, fail over to the next option.
+    // 15s leaves room for a cold proxy start.
+    let settled = false;
+    let watchdog: ReturnType<typeof setTimeout> | null = setTimeout(() => {
+      fail("This option didn't load. Try another playback option.");
+    }, 15_000);
+    const clearWatchdog = () => {
+      if (watchdog) clearTimeout(watchdog);
+      watchdog = null;
     };
+    const fail = (message: string) => {
+      if (settled) return;
+      settled = true;
+      clearWatchdog();
+      options.onFatalError?.(message);
+    };
+    const onError = () =>
+      fail("This option can't play in your browser. Try another playback option.");
+    const onReady = () => clearWatchdog();
     video.addEventListener("error", onError);
+    video.addEventListener("loadedmetadata", onReady);
+    video.addEventListener("canplay", onReady);
     video.src = sourceUrl;
     video.load();
+
+    // Quality picker on native playback: fetch the (proxied) master
+    // manifest once and list its variants. Best-effort — if the fetch
+    // fails or the playlist is a single rendition, the picker simply
+    // stays on Auto. Playback itself never waits on this.
+    let variants: MasterVariant[] = [];
+    let nativeQuality: HlsQualitySelection = "auto";
+    options.onQualityChange?.("auto");
+    const variantController = new AbortController();
+    void fetch(sourceUrl, { signal: variantController.signal })
+      .then((res) => (res.ok ? res.text() : Promise.reject(new Error(String(res.status)))))
+      .then((text) => {
+        if (settled) return;
+        variants = parseMasterVariants(text);
+        if (variants.length > 1) {
+          options.onQualitiesChange?.(dedupeQualities(variantQualities(variants)));
+        }
+      })
+      .catch(() => {});
+
+    const loadPreservingPosition = (url: string) => {
+      const position = video.currentTime;
+      const wasPlaying = !video.paused && !video.ended;
+      const restore = () => {
+        video.removeEventListener("loadedmetadata", restore);
+        if (position > 0 && Number.isFinite(video.duration)) {
+          try {
+            video.currentTime = Math.min(position, Math.max(0, video.duration - 0.5));
+          } catch {}
+        }
+        if (wasPlaying) void video.play().catch(() => {});
+      };
+      video.addEventListener("loadedmetadata", restore);
+      video.src = url;
+      video.load();
+    };
+
     return {
-      setQuality() {
-        // Native HLS owns rendition selection; it exposes no portable API.
+      setQuality(quality) {
+        if (quality === nativeQuality) return;
+        if (quality === "auto") {
+          nativeQuality = "auto";
+          options.onQualityChange?.("auto");
+          loadPreservingPosition(sourceUrl);
+          return;
+        }
+        const variant = variants[quality];
+        if (!variant) return;
+        nativeQuality = quality;
+        options.onQualityChange?.(quality);
+        // Resolve the variant against the upstream master, then send
+        // it back through the manifest proxy so its segments get the
+        // same rewriting as master playback.
+        const upstreamVariant = isProxiedStreamUrl(variant.uri)
+          ? extractUpstreamUrl(variant.uri) || variant.uri
+          : new URL(variant.uri, upstreamForProxy).href;
+        loadPreservingPosition(
+          proxiedManifestUrl(upstreamVariant, originParam as string),
+        );
       },
       destroy() {
+        settled = true;
+        variantController.abort();
+        clearWatchdog();
         video.removeEventListener("error", onError);
+        video.removeEventListener("loadedmetadata", onReady);
+        video.removeEventListener("canplay", onReady);
         video.removeAttribute("src");
         video.load();
       },
@@ -107,6 +275,16 @@ export function attachHls(
   }
   if (!Hls.isSupported()) return null;
 
+  // Fast failover (2026-12-24): dead first options (404 manifest,
+  // redirect loops) used to burn hls.js manifest retries + timeouts
+  // and then our own startLoad retries before advancing. Manifest and
+  // level playlists now get exactly one attempt with a short timeout;
+  // the error handler below advances immediately. Fragment loads keep
+  // a couple of quick retries — a single dropped segment mid-playback
+  // should not throw away a working option. No preflight fetch: it
+  // would double manifest traffic through the proxy for the same
+  // signal the loader error already gives us.
+  const noRetry = { maxNumRetry: 0, retryDelayMs: 0, maxRetryDelayMs: 0 };
   const hls = new Hls({
     startLevel: 0,
     startPosition: 0,
@@ -115,13 +293,63 @@ export function attachHls(
     maxMaxBufferLength: 120,
     highBufferWatchdogPeriod: 1.5,
     debug: false,
+    manifestLoadPolicy: {
+      default: {
+        maxTimeToFirstByteMs: 8_000,
+        maxLoadTimeMs: 12_000,
+        timeoutRetry: noRetry,
+        errorRetry: noRetry,
+      },
+    },
+    playlistLoadPolicy: {
+      default: {
+        maxTimeToFirstByteMs: 8_000,
+        maxLoadTimeMs: 12_000,
+        timeoutRetry: noRetry,
+        errorRetry: noRetry,
+      },
+    },
+    fragLoadPolicy: {
+      default: {
+        maxTimeToFirstByteMs: 10_000,
+        maxLoadTimeMs: 20_000,
+        timeoutRetry: { maxNumRetry: 1, retryDelayMs: 500, maxRetryDelayMs: 1_500 },
+        errorRetry: { maxNumRetry: 2, retryDelayMs: 500, maxRetryDelayMs: 2_000 },
+      },
+    },
+    keyLoadPolicy: {
+      default: {
+        maxTimeToFirstByteMs: 8_000,
+        maxLoadTimeMs: 12_000,
+        timeoutRetry: noRetry,
+        errorRetry: { maxNumRetry: 1, retryDelayMs: 500, maxRetryDelayMs: 1_500 },
+      },
+    },
   });
 
-  let selectedQuality: HlsQualitySelection = options.initialQuality ?? 0;
+  let selectedQuality: HlsQualitySelection =
+    options.initialQuality === "lowest" || options.initialQuality === undefined
+      ? 0
+      : options.initialQuality;
   let networkRecoveryAttempts = 0;
   let mediaRecoveryAttempts = 0;
   let recoveryTimer: ReturnType<typeof setTimeout> | null = null;
   let destroyed = false;
+  // True once media is actually flowing. Before that, load errors mean
+  // this option is dead and we advance at once; after that, transient
+  // drops get the recovery attempts below instead.
+  let started = false;
+  let fatalFired = false;
+  const fireFatal = (message: string) => {
+    if (fatalFired || destroyed) return;
+    fatalFired = true;
+    if (recoveryTimer) clearTimeout(recoveryTimer);
+    recoveryTimer = null;
+    try {
+      hls.stopLoad();
+    } catch {}
+    options.onFatalError?.(message);
+  };
 
   const setQuality = (quality: HlsQualitySelection) => {
     selectedQuality = quality;
@@ -147,11 +375,22 @@ export function attachHls(
       height: Number.isFinite(level.height) ? level.height : 0,
       bitrate: Number.isFinite(level.bitrate) ? level.bitrate : 0,
     }));
-    options.onQualitiesChange?.(qualities);
+    options.onQualitiesChange?.(dedupeQualities(qualities));
 
-    // A stale index is possible after changing servers; safely fall back to
-    // the lowest rendition instead of creating competing level loads.
-    if (typeof selectedQuality === "number" && !hls.levels[selectedQuality]) {
+    // "lowest" (or a stale index after changing servers) resolves to
+    // the lowest-height rendition — level order is not guaranteed
+    // ascending — instead of creating competing level loads.
+    if (options.initialQuality === "lowest" || options.initialQuality === undefined) {
+      let lowest = 0;
+      hls.levels.forEach((level: any, id: number) => {
+        const height = Number.isFinite(level.height) && level.height > 0 ? level.height : Infinity;
+        const best = hls.levels[lowest] as any;
+        const bestHeight =
+          Number.isFinite(best?.height) && best.height > 0 ? best.height : Infinity;
+        if (height < bestHeight) lowest = id;
+      });
+      selectedQuality = lowest;
+    } else if (typeof selectedQuality === "number" && !hls.levels[selectedQuality]) {
       selectedQuality = 0;
     }
     setQuality(selectedQuality);
@@ -164,29 +403,67 @@ export function attachHls(
     }
   });
 
+  hls.on(Hls.Events.FRAG_BUFFERED, () => {
+    started = true;
+  });
+  const markStarted = () => {
+    started = true;
+  };
+  video.addEventListener("canplay", markStarted);
+
   hls.on(Hls.Events.ERROR, (_event: unknown, data: any) => {
-    if (!data.fatal || destroyed || recoveryTimer) return;
+    if (destroyed || fatalFired) return;
+    const details: string = data?.details ?? "";
+
+    // Manifest / level playlist failures before playback starts: this
+    // option is dead (404, redirect loop, unparseable). Advance now —
+    // no retries, fatal flag or not. Once playing, a level error can
+    // be a single bad rendition, so it falls through to recovery.
+    const playlistFailure =
+      details === Hls.ErrorDetails.MANIFEST_LOAD_ERROR ||
+      details === Hls.ErrorDetails.MANIFEST_LOAD_TIMEOUT ||
+      details === Hls.ErrorDetails.MANIFEST_PARSING_ERROR ||
+      details === Hls.ErrorDetails.MANIFEST_INCOMPATIBLE_CODECS_ERROR ||
+      details === Hls.ErrorDetails.LEVEL_LOAD_ERROR ||
+      details === Hls.ErrorDetails.LEVEL_LOAD_TIMEOUT ||
+      details === Hls.ErrorDetails.LEVEL_PARSING_ERROR ||
+      details === Hls.ErrorDetails.LEVEL_EMPTY_ERROR ||
+      details === Hls.ErrorDetails.AUDIO_TRACK_LOAD_ERROR ||
+      details === Hls.ErrorDetails.AUDIO_TRACK_LOAD_TIMEOUT;
+    if (playlistFailure && !started) {
+      fireFatal("This option didn't load. Try another playback option.");
+      return;
+    }
+    if (!data.fatal || recoveryTimer) return;
 
     if (data.type === Hls.ErrorTypes.NETWORK_ERROR) {
-      // Do not call startLoad repeatedly in the error callback. It creates a
-      // request storm against the edge proxy when an upstream fragment stalls.
-      if (networkRecoveryAttempts >= 2) {
-        options.onFatalError?.("Playback kept dropping. Check your connection and try again.");
+      // Fatal network error before anything played (e.g. first segment
+      // 404 after its quick retries): advance immediately rather than
+      // restarting the load against a dead option.
+      if (!started) {
+        fireFatal("This option didn't load. Try another playback option.");
         return;
       }
-      const delay = networkRecoveryAttempts === 0 ? 1_000 : 3_000;
+      // Mid-playback drop: bounded startLoad recovery. Do not call
+      // startLoad repeatedly in the error callback — it creates a
+      // request storm against the edge proxy when a fragment stalls.
+      if (networkRecoveryAttempts >= 2) {
+        fireFatal("Playback kept dropping. Check your connection and try again.");
+        return;
+      }
+      const delay = networkRecoveryAttempts === 0 ? 500 : 1_500;
       networkRecoveryAttempts += 1;
       hls.stopLoad();
       recoveryTimer = setTimeout(() => {
         recoveryTimer = null;
-        if (!destroyed) hls.startLoad();
+        if (!destroyed && !fatalFired) hls.startLoad();
       }, delay);
       return;
     }
 
     if (data.type === Hls.ErrorTypes.MEDIA_ERROR) {
       if (mediaRecoveryAttempts >= 1) {
-        options.onFatalError?.("This option can't play in your browser. Try another playback option.");
+        fireFatal("This option can't play in your browser. Try another playback option.");
         return;
       }
       mediaRecoveryAttempts += 1;
@@ -194,7 +471,7 @@ export function attachHls(
       return;
     }
 
-    options.onFatalError?.("This video couldn't be loaded. Try another playback option.");
+    fireFatal("This video couldn't be loaded. Try another playback option.");
   });
 
   // Keep the previous playback behaviour: begin when the browser has enough
@@ -223,6 +500,7 @@ export function attachHls(
     setQuality,
     destroy() {
       destroyed = true;
+      video.removeEventListener("canplay", markStarted);
       if (recoveryTimer) clearTimeout(recoveryTimer);
       video.removeEventListener("canplay", onCanPlay);
       video.removeEventListener("canplaythrough", onCanPlay);

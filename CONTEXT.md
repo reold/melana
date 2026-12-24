@@ -1,5 +1,48 @@
 # Melana — Context
 
+## 2026-12-24 — fast failover, unified playback settings, sheet drag
+
+- Fast failover (`src/lib/streaming/hls.ts`): dead first options
+  (verified live: Cinejoy Light manifest 404, Nebula/MeowTV 302 via
+  proxy) used to burn hls.js manifest retries/timeouts plus two
+  `startLoad` recovery retries before advancing. Now manifest/level
+  playlists get one attempt (8s TTFB / 12s load, load policies, no
+  retries) and any manifest/level/audio load or parse failure before
+  playback starts advances immediately; fatal network errors before
+  first frame also advance at once. Fragment loads keep quick retries
+  (2 error / 1 timeout) and mid-playback drops keep bounded recovery.
+  Native iOS HLS and MP4 gained 15s startup watchdogs (hung playlist /
+  file with no error event). No manifest preflight: it would double
+  proxy traffic for the same signal. Streams carry a unique `id`
+  (`client.ts`); selection, subtitle sources and failed-option
+  tracking key on it, so duplicate names (Hexa HLS + MP4) fail over
+  independently. Stale errors from a switched-away option are ignored.
+- Unified playback settings (watch page): the Option-N server dropdown
+  and From/use subtitle dropdowns are replaced by one panel — a
+  summary line ("Cinejoy Solara · English subtitles · 720p", Change)
+  expanding to grouped Source / Subtitles / Quality sections with
+  checkmark rows (Netflix/Apple TV pattern), Back closes it. Source
+  labels are cleaned names with human hints (Recommended, 720p,
+  Subtitles; language kept, codec/format tags dropped); failed
+  options are disabled and marked "didn't load"; auto-failover shows
+  a subtle "switched to the next one" note; all-failed offers Try
+  again. Subtitles flatten to one row per included language plus
+  community search and timing. Auto best default unchanged (first
+  playable option, subtitles auto-picked).
+- Quality restored everywhere: Auto + renditions always shown.
+  hls.js levels as before (starts on lowest rendition); native iOS
+  HLS now parses the proxied master manifest's variants and selecting
+  one loads that variant playlist through the manifest proxy,
+  preserving position (Auto = master playlist / browser ABR).
+  Labels classify by width (letterboxed 800-high = 1080p), duplicate
+  heights deduped. Single-rendition options (e.g. Cinejoy Polaris
+  media playlist, MP4s) show Auto only with a plain note.
+- Details sheet: removed `data-svaul-drawer-no-drag` from the expanded
+  mobile sheet content. svaul's engine is direction-aware: content
+  scrolls normally, pull-down at scrollTop 0 drags the sheet with the
+  finger, slow release snaps back/to compact, flick dismisses.
+
+
 SvelteKit 2 + Svelte 5 + Tailwind 4 frontend for Melana (movie/TV discovery
 via TMDB, HLS playback via melana-rs proxier + spadik fast proxy).
 Build: `PUBLIC_TMDB_API_KEY=<key> bun run build` (adapter-static).

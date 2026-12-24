@@ -50,33 +50,142 @@
   let season = $state(1);
   let episode = $state(1);
   let streamResult = $state<GetStreamResult | null>(null);
-  let selectedServerName = $state<string>("");
+  // Selection keys on the stream's unique id, never its name: providers
+  // return duplicate names (three "Hexa" streams) and each must be
+  // selectable / failable independently.
+  let selectedServerId = $state<string>("");
 
   const source = $derived.by<Stream | null>(() => {
-    if (!streamResult || !selectedServerName) return null;
-    const item = streamResult.streams.find((s) => s.name === selectedServerName);
-    return item ? item : (streamResult.streams[0] ?? null);
+    if (!streamResult || !selectedServerId) return null;
+    return (
+      streamResult.streams.find((s) => s.id === selectedServerId) ??
+      streamResult.streams.find((s) => s.type !== "dash") ??
+      null
+    );
   });
 
   let loading = $state(false);
   let error = $state<string | null>(null);
-  // Servers that already failed fatally for this title; on fatal error we
-  // advance to the next untried server instead of dead-ending (2026-12-23
-  // iOS decode failure). Reset whenever a fresh /sources result arrives.
-  let failedServers = new Set<string>();
-  function handleFatalStreamError(message: string) {
+  // Options that already failed for this title; on a fatal error we
+  // advance to the next untried one instead of dead-ending. Reactive
+  // (reassigned, not mutated) so the settings panel can mark failed
+  // options "didn't load" the moment failover happens. Reset whenever
+  // a fresh /sources result arrives.
+  let failedServers = $state<Set<string>>(new Set());
+  // Subtle human note after an automatic switch; cleared on manual pick.
+  let switchedNotice = $state<string | null>(null);
+  // Bumped to force a re-attach when retrying after every option failed
+  // (reselecting the same id alone would not retrigger the effect).
+  let playbackAttempt = $state(0);
+
+  function handleFatalStreamError(message: string, forServerId?: string) {
     const current = source;
-    if (current) failedServers.add(current.name);
+    // Ignore stale errors from an option we already switched away from.
+    if (!current || (forServerId && forServerId !== current.id)) return;
+    failedServers = new Set([...failedServers, current.id]);
     const next = streamResult?.streams.find(
-      (s) => !failedServers.has(s.name) && s.type !== "dash",
+      (s) => !failedServers.has(s.id) && s.type !== "dash",
     );
     if (next) {
       error = null;
-      selectedServerName = next.name;
+      switchedNotice = "That option didn't load, so we switched to the next one.";
+      selectedServerId = next.id;
     } else {
-      error = message;
+      switchedNotice = null;
+      error = "None of the options could load this title. Check your connection and try again.";
     }
   }
+
+  function selectServer(id: string) {
+    if (failedServers.has(id)) return;
+    switchedNotice = null;
+    error = null;
+    selectedServerId = id;
+  }
+
+  function retryPlayback() {
+    failedServers = new Set();
+    switchedNotice = null;
+    error = null;
+    const first = streamResult?.streams.find((s) => s.type !== "dash");
+    if (first) selectedServerId = first.id;
+    playbackAttempt += 1;
+  }
+
+  // --- Human source labels -------------------------------------------------
+  // Cleaned option name plus a plain hint (quality / subtitles). No
+  // format or provider jargon: "Cinejoy Solara", hint "720p · Subtitles".
+  function cleanSourceName(stream: Stream): string {
+    const cleaned = stream.name
+      .replace(/[_]+/g, " ")
+      .replace(/\[([^\]]*)\]|\(([^)]*)\)/g, (_match, bracket, paren) => {
+        const inner = String(bracket ?? paren ?? "").trim();
+        // Keep human hints like "(Hindi)"; drop codec/format tags.
+        return /^(hevc|h\.?26[45]|avc|aac|hls|mp4|dash|m3u8)$/i.test(inner)
+          ? " "
+          : ` ${inner} `;
+      })
+      .replace(/\b(hls|mp4|dash|m3u8|server|source|stream)\b/gi, " ")
+      .replace(/\s+/g, " ")
+      .replace(/^[\s\-–—·:|]+|[\s\-–—·:|]+$/g, "")
+      .trim();
+    return cleaned || "Playback option";
+  }
+
+  function sourceQualityHint(stream: Stream): string | null {
+    const match = stream.name.match(/\b(2160|1440|1080|720|576|480|360)\s*p\b/i);
+    if (match) return match[1] === "2160" ? "4K" : `${match[1]}p`;
+    if (stream.is4k || /\b4k\b/i.test(stream.name)) return "4K";
+    return null;
+  }
+
+  interface SourceChoice {
+    stream: Stream;
+    label: string;
+    hint: string | null;
+    failed: boolean;
+    unsupported: boolean;
+  }
+
+  const sourceChoices = $derived.by((): SourceChoice[] => {
+    const streams = streamResult?.streams ?? [];
+    const firstPlayableId = streams.find((s) => s.type !== "dash")?.id;
+    const seenLabels = new Map<string, number>();
+    return streams.map((stream) => {
+      const base = cleanSourceName(stream);
+      const hints: string[] = [];
+      const quality = sourceQualityHint(stream);
+      if (quality && !base.toLowerCase().includes(quality.toLowerCase())) {
+        hints.push(quality);
+      }
+      if (stream.tracks.length > 0) hints.push("Subtitles");
+      if (stream.id === firstPlayableId && !failedServers.has(stream.id)) {
+        hints.unshift("Recommended");
+      }
+      // Exact duplicates (same name, same hints) get a plain number so
+      // the rows stay tellable apart; unique names never do.
+      const key = `${base}\u0000${hints.join("·")}`;
+      const count = (seenLabels.get(key) ?? 0) + 1;
+      seenLabels.set(key, count);
+      const total = streams.filter(
+        (other) =>
+          cleanSourceName(other) === base &&
+          (sourceQualityHint(other) ?? "") === (quality ?? "") &&
+          (other.tracks.length > 0) === (stream.tracks.length > 0),
+      ).length;
+      return {
+        stream,
+        label: total > 1 && count > 1 ? `${base} ${count}` : base,
+        hint: hints.length > 0 ? hints.join(" · ") : null,
+        failed: failedServers.has(stream.id),
+        unsupported: stream.type === "dash",
+      };
+    });
+  });
+
+  const currentChoice = $derived(
+    sourceChoices.find((choice) => choice.stream.id === source?.id) ?? null,
+  );
   let video = $state<HTMLVideoElement | null>(null);
   let hlsAttachment: HlsAttachment | null = null;
   let hlsQualities = $state<HlsQuality[]>([]);
@@ -113,8 +222,8 @@
     kind: SubtitleSourceKind;
     /** Display name shown in the source dropdown (e.g. "VidFast", "OpenSubtitles"). */
     label: string;
-    /** For VidCore sources, the server name this source is backed by. */
-    serverName?: string;
+    /** For VidCore sources, the stream id this source is backed by. */
+    serverId?: string;
   }
 
   interface UnifiedTrack {
@@ -142,14 +251,14 @@
       for (const track of item.tracks) {
         const src = fastProxiedUrl(track.url, item.origin);
         const label = track.lang || track.label || "Subtitle";
-        const key = `${item.name}\u0000${label}\u0000${src}`;
+        const key = `${item.id}\u0000${label}\u0000${src}`;
         if (seen.has(key)) continue;
         seen.add(key);
         tracks.push({
-          id: `vidcore:${item.name}:${tracks.length}`,
+          id: `vidcore:${item.id}:${tracks.length}`,
           label,
           source: "vidcore",
-          sourceKey: `vidcore:${item.name}`,
+          sourceKey: `vidcore:${item.id}`,
           src,
         });
       }
@@ -163,13 +272,13 @@
     const serversWithTracks = new Map<string, SubtitleSource>();
     for (const item of streamResult?.streams ?? []) {
       if (item.tracks.length === 0) continue;
-      const key = `vidcore:${item.name}`;
+      const key = `vidcore:${item.id}`;
       if (!serversWithTracks.has(key)) {
         serversWithTracks.set(key, {
           key,
           kind: "vidcore",
           label: item.name,
-          serverName: item.name,
+          serverId: item.id,
         });
       }
     }
@@ -212,29 +321,45 @@
     return osTracks;
   });
 
-  // "From <source>" options. Always includes an explicit Off entry at the top.
-  const subtitleSourceOptions = $derived.by((): DropdownOption[] => [
-    { label: "Subtitles off", value: "" },
-    ...subtitleSources.map((s) => ({
-      label: s.label,
-      value: s.key,
-      icon: s.kind === "opensubtitles" ? globeIcon : captionsIcon,
-    })),
-  ]);
-
-  // "use <file>" options for the active source. The first entry clears the
-  // picked file but keeps the source selected (useful on OpenSubtitles where
-  // the source also implies the search UI is open).
-  const subtitleFileOptions = $derived.by((): DropdownOption[] => {
-    if (!selectedSubtitleSource || sourceTracks.length === 0) return [];
-    return sourceTracks.map((t) => ({
-      label:
-        typeof t.downloads === "number"
-          ? `${t.label} · ${t.downloads.toLocaleString()} downloads`
-          : t.label,
-      value: t.id,
-    }));
+  // Flattened included-subtitle choices for the settings panel: one row
+  // per language (Netflix-style), preferring the playing option's own
+  // track when several options ship the same language. The old
+  // two-level "From <source> use <file>" dropdowns are gone; picking a
+  // row sets source + file together.
+  const includedSubtitleChoices = $derived.by((): UnifiedTrack[] => {
+    const activeId = source?.id;
+    const ordered = [...vidcoreTracks].sort((a, b) => {
+      const aActive = a.sourceKey === `vidcore:${activeId}` ? 0 : 1;
+      const bActive = b.sourceKey === `vidcore:${activeId}` ? 0 : 1;
+      return aActive - bActive;
+    });
+    const seen = new Set<string>();
+    const choices: UnifiedTrack[] = [];
+    for (const track of ordered) {
+      const key = track.label.trim().toLowerCase();
+      if (seen.has(key)) continue;
+      seen.add(key);
+      choices.push(track);
+    }
+    return choices;
   });
+
+  function selectSubtitleTrack(track: UnifiedTrack | null) {
+    if (!track) {
+      selectedSubtitleSourceKey = "";
+      selectedTrackId = null;
+      osExpanded = false;
+      return;
+    }
+    selectedSubtitleSourceKey = track.sourceKey;
+    selectedTrackId = track.id;
+    if (track.source !== "opensubtitles") osExpanded = false;
+  }
+
+  function openCommunitySubtitles() {
+    selectedSubtitleSourceKey = "opensubtitles";
+    osExpanded = true;
+  }
 
   const selectedTrack = $derived(
     sourceTracks.find((t) => t.id === selectedTrackId) ?? null,
@@ -258,9 +383,9 @@
     const src = subtitleSources.find((s) => s.key === key);
     if (!src) return null;
 
-    if (src.kind === "vidcore" && src.serverName) {
+    if (src.kind === "vidcore" && src.serverId) {
       const serverItem = streamResult?.streams.find(
-        (s) => s.name === src.serverName,
+        (s) => s.id === src.serverId,
       );
       if (serverItem) {
         // Prefer English track if present (new unified spec has lang, old had englishTrackIndex)
@@ -286,23 +411,6 @@
         : osTracks;
     if (tracks.length === 0) return null;
     return [...tracks].sort((a, b) => (b.downloads ?? 0) - (a.downloads ?? 0))[0];
-  }
-
-  function selectSubtitleSource(key: string) {
-    selectedSubtitleSourceKey = key;
-    if (!key) {
-      selectedTrackId = null;
-      return;
-    }
-    const preferred = preferredTrackForSource(key);
-    selectedTrackId = preferred ? preferred.id : null;
-    // Community subtitles surface the inline search panel; any other
-    // source collapses it.
-    osExpanded = key === "opensubtitles";
-  }
-
-  function selectSubtitleFile(id: string) {
-    selectedTrackId = id || null;
   }
 
   // OpenSubtitles state.
@@ -337,15 +445,54 @@
     osSearching = false;
   }
 
-  // Dropdown option lists (label ≠ value so the shared component can render
-  // pretty names while the underlying state stays a code / id / number).
-  const serverOptions = $derived.by((): DropdownOption[] =>
-    (streamResult?.streams ?? []).map((s, index) => ({
-      label: `Option ${index + 1}`,
-      value: s.name,
-      icon: s.tracks.length > 0 ? captionsIcon : undefined,
-    })),
-  );
+  // Settings panel (source + subtitles + quality in one place). Closed
+  // by default — the summary line is all most viewers ever need — and
+  // Back closes it like every other overlay.
+  let settingsOpen = $state(false);
+  const settingsOverlay = registerOverlay("watch-settings", {
+    open: () => (settingsOpen = true),
+    close: () => (settingsOpen = false),
+  });
+  let settingsWasOpen = false;
+  $effect(() => {
+    if (settingsOpen === settingsWasOpen) return;
+    settingsWasOpen = settingsOpen;
+    if (settingsOpen) settingsOverlay.opened();
+    else settingsOverlay.closed();
+  });
+
+  // Quality rows: Auto first, then renditions sharpest-first. Always
+  // rendered (even before levels arrive / on native playback) so the
+  // control never mysteriously disappears between options.
+  const qualityChoices = $derived.by(() => {
+    const sorted = [...hlsQualities].sort((a, b) => b.height - a.height);
+    return sorted.map((quality, index) => ({
+      quality,
+      hint:
+        sorted.length > 1 && index === 0
+          ? "Sharpest"
+          : sorted.length > 1 && index === sorted.length - 1
+            ? "Uses least data"
+            : null,
+    }));
+  });
+
+  const currentQualityLabel = $derived.by(() => {
+    if (selectedQuality === "auto") return "Auto quality";
+    const match = hlsQualities.find((q) => q.id === selectedQuality);
+    return match ? match.label : "Auto quality";
+  });
+
+  const settingsSummary = $derived.by(() => {
+    if (loading) return "Finding the best option…";
+    if (!currentChoice) return "Playback settings";
+    const parts = [currentChoice.label];
+    parts.push(
+      selectedTrack ? `${selectedTrack.label} subtitles` : "Subtitles off",
+    );
+    parts.push(currentQualityLabel);
+    return parts.join(" · ");
+  });
 
   const seasonOptions = $derived.by((): DropdownOption[] => {
     if (seasons.length === 0) return [{ label: "S1", value: "1" }];
@@ -361,14 +508,6 @@
       value: String(n),
     })),
   );
-
-  const qualityOptions = $derived.by((): DropdownOption[] => [
-    { label: "Auto", value: "auto" },
-    ...hlsQualities.map((quality) => ({
-      label: quality.label,
-      value: String(quality.id),
-    })),
-  ]);
 
   const languageOptions = $derived.by((): DropdownOption[] =>
     SUBTITLE_LANGUAGES.map((l) => ({ label: l.label, value: l.code })),
@@ -448,13 +587,13 @@
   $effect(() => {
     if (!streamResult || subtitleAutoSelected) return;
     const active = streamResult.streams.find(
-      (s) => s.name === selectedServerName,
+      (s) => s.id === selectedServerId,
     );
     let chosen: SubtitleSource | null = null;
     if (active && active.tracks.length > 0) {
       chosen =
         subtitleSources.find(
-          (s) => s.kind === "vidcore" && s.serverName === active.name,
+          (s) => s.kind === "vidcore" && s.serverId === active.id,
         ) ?? null;
     }
     if (!chosen) {
@@ -663,19 +802,18 @@
     const controller = new AbortController();
     loading = true;
     error = null;
+    switchedNotice = null;
     streamResult = null;
-    selectedServerName = "";
+    selectedServerId = "";
 
     void getStream(mediaType, idParam, season, episode, controller.signal, titleParam)
       .then((result) => {
         if (controller.signal.aborted) return;
         streamResult = result;
         failedServers = new Set();
-        if (result.streams.length > 0) {
-          selectedServerName = result.streams[0].name;
-        } else {
-          selectedServerName = "";
-        }
+        // Auto best default: first playable option in server order.
+        selectedServerId =
+          result.streams.find((s) => s.type !== "dash")?.id ?? "";
       })
       .catch((reason: unknown) => {
         if (!controller.signal.aborted) {
@@ -694,11 +832,14 @@
   $effect(() => {
     const el = video;
     const src = source;
+    void playbackAttempt; // retry-after-all-failed forces a re-attach
     if (!el || !src) return;
 
     // A new source has a new rendition list; begin conservatively again.
+    // attachHls reports the real starting quality (lowest rendition on
+    // hls.js, Auto on native playback) via onQualityChange.
     hlsQualities = [];
-    selectedQuality = 0;
+    selectedQuality = "auto";
 
     // mp4 streams are played natively – no hls.js needed.
     // The file is proxied through the fast edge (spadik) with the per-stream origin.
@@ -725,15 +866,31 @@
       el.addEventListener("canplaythrough", onCanPlay, { once: true });
       el.addEventListener("play", stopAutoPlay, { once: true });
       el.addEventListener("pause", stopAutoPlay, { once: true });
-      const onMp4Error = () =>
+      let mp4Settled = false;
+      const onMp4Error = () => {
+        if (mp4Settled) return;
+        mp4Settled = true;
         handleFatalStreamError(
           "This option can't play in your browser. Try another playback option.",
+          src.id,
         );
+      };
       el.addEventListener("error", onMp4Error);
+      // A hung file that never errors should not block failover forever.
+      const mp4Watchdog = setTimeout(() => {
+        if (el.readyState < 2) onMp4Error();
+      }, 15_000);
+      const clearMp4Watchdog = () => clearTimeout(mp4Watchdog);
+      el.addEventListener("loadedmetadata", clearMp4Watchdog, { once: true });
+      el.addEventListener("canplay", clearMp4Watchdog, { once: true });
       if (el.readyState >= 2) tryPlay();
 
       return () => {
+        mp4Settled = true;
+        clearMp4Watchdog();
         el.removeEventListener("error", onMp4Error);
+        el.removeEventListener("loadedmetadata", clearMp4Watchdog);
+        el.removeEventListener("canplay", clearMp4Watchdog);
         el.removeEventListener("canplay", onCanPlay);
         el.removeEventListener("canplaythrough", onCanPlay);
         el.removeEventListener("play", stopAutoPlay);
@@ -744,21 +901,24 @@
     }
 
     if (src.type === "dash") {
-      error =
-        "This option can't play in your browser. Try another playback option.";
+      // Unsupported here: skip straight to the next playable option.
+      handleFatalStreamError(
+        "This option can't play in your browser. Try another playback option.",
+        src.id,
+      );
       return;
     }
 
     // HLS (m3u8) – use hls.js with origin-aware manifest proxy
     const attachment = attachHls(el, src.url, src.origin, {
-      initialQuality: 0,
+      initialQuality: "lowest",
       onQualitiesChange: (qualities) => {
         hlsQualities = qualities;
       },
       onQualityChange: (quality) => {
         selectedQuality = quality;
       },
-      onFatalError: handleFatalStreamError,
+      onFatalError: (message) => handleFatalStreamError(message, src.id),
     });
     hlsAttachment = attachment;
     return () => {
@@ -959,40 +1119,29 @@
   }
 </script>
 
-{#snippet captionsIcon()}
-  <svg
-    class="h-3.5 w-3.5 shrink-0 text-app-secondary-label"
-    xmlns="http://www.w3.org/2000/svg"
-    fill="none"
-    viewBox="0 0 24 24"
-    stroke-width="1.5"
-    stroke="currentColor"
-    aria-hidden="true"
+{#snippet choiceRow(label: string, hint: string | null, checked: boolean, disabled: boolean, onPick: () => void)}
+  <button
+    type="button"
+    class="flex w-full items-center gap-2 rounded-[10px] px-2 py-2 text-left transition-colors hover:bg-app-surface-hover disabled:cursor-not-allowed disabled:opacity-45 disabled:hover:bg-transparent"
+    class:bg-app-surface-hover={checked}
+    role="option"
+    aria-selected={checked}
+    aria-disabled={disabled}
+    {disabled}
+    onclick={onPick}
   >
-    <path
-      stroke-linecap="round"
-      stroke-linejoin="round"
-      d="M7.5 8.25h9m-9 3H12m-9.75 1.51c0 1.6 1.123 2.994 2.707 3.227 1.129.166 2.27.293 3.423.379.35.026.67.21.865.501L12 21l2.755-4.133a1.14 1.14 0 0 1 .865-.501 48.172 48.172 0 0 0 3.423-.379c1.584-.233 2.707-1.626 2.707-3.228V6.741c0-1.602-1.123-2.995-2.707-3.228A48.394 48.394 0 0 0 12 3c-2.392 0-4.744.175-7.043.513C3.373 3.746 2.25 5.14 2.25 6.741v6.018Z"
-    />
-  </svg>
-{/snippet}
-
-{#snippet globeIcon()}
-  <svg
-    class="h-3.5 w-3.5 shrink-0 text-app-secondary-label"
-    xmlns="http://www.w3.org/2000/svg"
-    fill="none"
-    viewBox="0 0 24 24"
-    stroke-width="1.5"
-    stroke="currentColor"
-    aria-hidden="true"
-  >
-    <path
-      stroke-linecap="round"
-      stroke-linejoin="round"
-      d="M12 21a9.004 9.004 0 0 0 8.716-6.747M12 21a9.004 9.004 0 0 1-8.716-6.747M12 21c2.485 0 4.5-4.03 4.5-9S14.485 3 12 3m0 18c-2.485 0-4.5-4.03-4.5-9S9.515 3 12 3m0 0a8.997 8.997 0 0 1 7.843 4.582M12 3a8.997 8.997 0 0 0-7.843 4.582m15.686 0A11.953 11.953 0 0 1 12 10.5c-2.998 0-5.74-1.1-7.843-2.918m15.686 0A8.959 8.959 0 0 1 21 12c0 .778-.099 1.533-.284 2.253m0 0A17.919 17.919 0 0 1 12 16.5c-3.162 0-6.133-.815-8.716-2.247m0 0A9.015 9.015 0 0 1 3 12c0-1.605.42-3.113 1.157-4.418"
-    />
-  </svg>
+    <span class="flex h-4 w-4 shrink-0 items-center justify-center">
+      {#if checked}
+        <svg class="h-3.5 w-3.5 text-apple-blue" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <polyline points="20 6 9 17 4 12" />
+        </svg>
+      {/if}
+    </span>
+    <span class="min-w-0 flex-1 truncate text-sm font-medium">{label}</span>
+    {#if hint}
+      <span class="shrink-0 text-xs text-app-secondary-label">{hint}</span>
+    {/if}
+  </button>
 {/snippet}
 
 <svelte:head>
@@ -1032,6 +1181,15 @@
           <div class="flex h-full flex-col items-center justify-center px-6 text-center">
             <p class="font-bold text-apple-red">Couldn't load this video</p>
             <p class="mt-2 max-w-md text-sm text-app-secondary-label">{error}</p>
+            {#if streamResult && streamResult.streams.length > 0}
+              <button
+                type="button"
+                class="mt-4 rounded-[10px] border border-apple-blue/40 bg-apple-blue/15 px-4 py-1.5 text-sm font-semibold text-apple-blue transition-colors hover:bg-apple-blue/25"
+                onclick={retryPlayback}
+              >
+                Try again
+              </button>
+            {/if}
           </div>
         {:else if source}
           <video
@@ -1090,118 +1248,166 @@
           {/if}
         </div>
 
-        <!-- Responsive playback & subtitles grid -->
-        <div class="grid grid-cols-1 lg:grid-cols-3 gap-4 mt-4">
-          <div class="lg:col-span-2">
-            <!-- Playback section -->
-            {#if streamResult && streamResult.streams.length > 0}
-              <div class="rounded-2xl border border-app-separator bg-app-surface p-4 h-full">
-                <div class="flex flex-wrap items-center gap-3">
-                  <!-- Server -->
-                  <div class="flex items-center gap-2">
-                    <svg class="h-4 w-4 shrink-0 text-app-secondary-label" xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" stroke-width="1.5" stroke="currentColor" aria-hidden="true">
-                      <path stroke-linecap="round" stroke-linejoin="round" d="M5.25 14.25h13.5m-13.5 0a3 3 0 0 1-3-3m3 3a3 3 0 1 0 0 6h13.5a3 3 0 1 0 0-6m-16.5-3a3 3 0 0 1 3-3h13.5a3 3 0 0 1 3 3m-19.5 0a4.5 4.5 0 0 1 .9-2.7L5.737 5.1a3.375 3.375 0 0 1 2.7-1.35h7.126c1.062 0 2.062.5 2.7 1.35l2.587 3.45a4.5 4.5 0 0 1 .9 2.7m0 0a3 3 0 0 1-3 3m0 3h.008v.008h-.008v-.008Zm0-6h.008v.008h-.008v-.008Zm-3 6h.008v.008h-.008v-.008Zm0-6h.008v.008h-.008v-.008Z" />
-                    </svg>
-                    <Dropdown
-                      options={serverOptions}
-                      value={selectedServerName}
-                      onChange={(name) => (selectedServerName = name)}
-                      overlayId="watch-playback-option"
-                    />
-                  </div>
-
-                  <!-- Quality: pinned low by default; Auto is an explicit choice. -->
-                  {#if hlsQualities.length > 0}
-                    <span class="h-5 w-px bg-app-separator" aria-hidden="true"></span>
-                    <div class="flex items-center gap-2">
-                      <svg class="h-4 w-4 shrink-0 text-app-secondary-label" xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" stroke-width="1.5" stroke="currentColor" aria-hidden="true">
-                        <path stroke-linecap="round" stroke-linejoin="round" d="M3.375 19.5h17.25m-17.25 0a1.125 1.125 0 0 1-1.125-1.125M3.375 19.5h1.5C5.496 19.5 6 18.996 6 18.375m-3.75 0V5.625m0 12.75v-1.5c0-.621.504-1.125 1.125-1.125m18.375 2.625V5.625m0 12.75c0 .621-.504 1.125-1.125 1.125m1.125-1.125v-1.5c0-.621-.504-1.125-1.125-1.125m0 3.75h-1.5A1.125 1.125 0 0 1 18 18.375M20.625 4.5H3.375m17.25 0c.621 0 1.125.504 1.125 1.125M20.625 4.5h-1.5C18.504 4.5 18 5.004 18 5.625m3.75 0v1.5c0 .621-.504 1.125-1.125 1.125M3.375 4.5c-.621 0-1.125.504-1.125 1.125M3.375 4.5h1.5C5.496 4.5 6 5.004 6 5.625m-3.75 0v1.5c0 .621.504 1.125 1.125 1.125m0 0h1.5m-1.5 0c-.621 0-1.125.504-1.125 1.125v1.5c0 .621.504 1.125 1.125 1.125m1.5-3.75C5.496 8.25 6 7.746 6 7.125v-1.5M4.875 8.25C5.496 8.25 6 8.754 6 9.375v1.5m0-5.25v5.25m0-5.25C6 5.004 6.504 4.5 7.125 4.5h9.75c.621 0 1.125.504 1.125 1.125m1.125 2.625h1.5m-1.5 0A1.125 1.125 0 0 1 18 7.125v-1.5m1.125 2.625c-.621 0-1.125.504-1.125 1.125v1.5m2.625-2.625c.621 0 1.125.504 1.125 1.125v1.5c0 .621-.504 1.125-1.125 1.125M18 5.625v5.25M7.125 12h9.75m-9.75 0A1.125 1.125 0 0 1 6 10.875M7.125 12C6.504 12 6 12.504 6 13.125m0-2.25C6 11.496 5.496 12 4.875 12M18 10.875c0 .621-.504 1.125-1.125 1.125M18 10.875c0 .621.504 1.125 1.125 1.125m-2.25 0c.621 0 1.125.504 1.125 1.125m-12 5.25v-5.25m0 5.25c0 .621.504 1.125 1.125 1.125h9.75c.621 0 1.125-.504 1.125-1.125m-12 0v-1.5c0-.621-.504-1.125-1.125-1.125M18 18.375v-5.25m0 5.25v-1.5c0-.621.504-1.125 1.125-1.125M18 13.125v1.5c0 .621.504 1.125 1.125 1.125M18 13.125c0-.621.504-1.125 1.125-1.125M6 13.125v1.5c0 .621-.504 1.125-1.125 1.125M6 13.125C6 12.504 5.496 12 4.875 12m-1.5 0h1.5m-1.5 0c-.621 0-1.125.504-1.125 1.125v1.5c0 .621.504 1.125 1.125 1.125M19.125 12h1.5m0 0c.621 0 1.125.504 1.125 1.125v1.5c0 .621-.504 1.125-1.125 1.125m-17.25 0h1.5m14.25 0h1.5" />
-                      </svg>
-                      <Dropdown
-                        label="Quality"
-                        options={qualityOptions}
-                        value={selectedQuality === "auto" ? "auto" : String(selectedQuality)}
-                        onChange={selectQuality}
-                        overlayId="watch-quality"
-                      />
-                    </div>
-                  {/if}
-
-                  <!-- Season / Episode (TV only) -->
-                  {#if mediaType === "tv"}
-                    <span class="h-5 w-px bg-app-separator" aria-hidden="true"></span>
-
-                    <Dropdown
-                      options={seasonOptions}
-                      value={String(season)}
-                      onChange={(v) => selectSeason(Number(v))}
-                      overlayId="watch-season"
-                    />
-
-                    <Dropdown
-                      options={episodeOptions}
-                      value={String(episode)}
-                      onChange={(v) => (episode = Number(v))}
-                      overlayId="watch-episode"
-                    />
-
-                    {#if detailsLoading}
-                      <span class="text-xs text-app-secondary-label">Loading…</span>
-                    {/if}
-                  {/if}
-                </div>
-              </div>
-            {:else}
-              <div class="rounded-2xl border border-app-separator bg-app-surface p-4 flex items-center justify-center h-full text-app-secondary-label">
-                Loading playback options…
-              </div>
+        <!-- Season / Episode (TV only) -->
+        {#if mediaType === "tv"}
+          <div class="mt-4 flex flex-wrap items-center gap-2">
+            <Dropdown
+              options={seasonOptions}
+              value={String(season)}
+              onChange={(v) => selectSeason(Number(v))}
+              overlayId="watch-season"
+            />
+            <Dropdown
+              options={episodeOptions}
+              value={String(episode)}
+              onChange={(v) => (episode = Number(v))}
+              overlayId="watch-episode"
+            />
+            {#if detailsLoading}
+              <span class="text-xs text-app-secondary-label">Loading…</span>
             {/if}
           </div>
+        {/if}
 
-          <div>
-            <!-- Subtitles section: "From <source> use <file>" -->
-            <div class="rounded-2xl border border-app-separator bg-app-surface p-4 h-full">
-              <div class="flex flex-wrap items-center gap-x-2 gap-y-3">
-                <!-- Subtitles icon -->
-                <svg class="h-4 w-4 shrink-0 text-app-secondary-label" xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" stroke-width="1.5" stroke="currentColor" aria-hidden="true">
-                  <path stroke-linecap="round" stroke-linejoin="round" d="M7.5 8.25h9m-9 3H12m-9.75 1.51c0 1.6 1.123 2.994 2.707 3.227 1.129.166 2.27.293 3.423.379.35.026.67.21.865.501L12 21l2.755-4.133a1.14 1.14 0 0 1 .865-.501 48.172 48.172 0 0 0 3.423-.379c1.584-.233 2.707-1.626 2.707-3.228V6.741c0-1.602-1.123-2.995-2.707-3.228A48.394 48.394 0 0 0 12 3c-2.392 0-4.744.175-7.043.513C3.373 3.746 2.25 5.14 2.25 6.741v6.018Z" />
-                </svg>
+        <!-- Playback settings: one panel for source, subtitles and
+             quality. Closed it is a single summary line; the best
+             option, subtitles and quality are already picked. -->
+        <section class="mt-4 overflow-hidden rounded-2xl border border-app-separator bg-app-surface">
+          <button
+            type="button"
+            class="flex w-full items-center gap-3 px-4 py-3 text-left transition-colors hover:bg-app-surface-hover"
+            onclick={() => (settingsOpen = !settingsOpen)}
+            aria-expanded={settingsOpen}
+          >
+            <span class="min-w-0 flex-1">
+              <span class="block truncate text-sm font-semibold">{settingsSummary}</span>
+              {#if switchedNotice}
+                <span class="mt-0.5 block text-xs text-app-secondary-label">{switchedNotice}</span>
+              {/if}
+            </span>
+            <span class="shrink-0 text-sm font-semibold text-apple-blue">
+              {settingsOpen ? "Done" : "Change"}
+            </span>
+            <svg
+              class="h-3.5 w-3.5 shrink-0 text-app-secondary-label transition-transform duration-200"
+              class:rotate-180={settingsOpen}
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="3"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+              aria-hidden="true"
+            >
+              <polyline points="6 9 12 15 18 9" />
+            </svg>
+          </button>
 
-                <span class="text-sm font-semibold text-app-secondary-label">From</span>
-                <Dropdown
-                  options={subtitleSourceOptions}
-                  value={selectedSubtitleSourceKey}
-                  onChange={selectSubtitleSource}
-                  triggerLabelClass="max-w-[12rem]"
-                  overlayId="watch-subtitle-source"
-                />
-
-                {#if selectedSubtitleSource}
-                  <span class="text-sm font-semibold text-app-secondary-label">use</span>
-                  {#if sourceTracks.length > 0}
-                    <Dropdown
-                      options={subtitleFileOptions}
-                      value={selectedTrackId ?? ""}
-                      onChange={selectSubtitleFile}
-                      triggerLabelClass="max-w-[16rem]"
-                      overlayId="watch-subtitle-file"
-                    />
-                  {:else if selectedSubtitleSource.kind === "opensubtitles"}
-                    <span class="text-xs font-semibold text-app-secondary-label">
-                      {osSearching ? "Searching…" : osHasSearched ? "No subtitles yet" : "Search below"}
-                    </span>
+          {#if settingsOpen}
+            <div class="grid grid-cols-1 gap-x-6 gap-y-5 border-t border-app-separator px-4 py-4 lg:grid-cols-3">
+              <!-- Source -->
+              <div>
+                <h2 class="text-xs font-bold uppercase tracking-wide text-app-secondary-label">Source</h2>
+                <div class="mt-2 lg:max-h-80 lg:overflow-y-auto" role="listbox" aria-label="Source">
+                  {#each sourceChoices as choice (choice.stream.id)}
+                    {@render choiceRow(
+                      choice.label,
+                      choice.failed ? "Didn't load" : choice.unsupported ? "Can't play here" : choice.hint,
+                      source?.id === choice.stream.id,
+                      choice.failed || choice.unsupported,
+                      () => selectServer(choice.stream.id),
+                    )}
                   {:else}
-                    <span class="text-xs font-semibold text-app-secondary-label">No subtitles</span>
-                  {/if}
+                    <p class="py-2 text-sm text-app-secondary-label">Finding options…</p>
+                  {/each}
+                </div>
+              </div>
+
+              <!-- Subtitles -->
+              <div>
+                <h2 class="text-xs font-bold uppercase tracking-wide text-app-secondary-label">Subtitles</h2>
+                <div class="mt-2 lg:max-h-80 lg:overflow-y-auto" role="listbox" aria-label="Subtitles">
+                  {@render choiceRow(
+                    "Off",
+                    null,
+                    !selectedTrack && selectedSubtitleSourceKey !== "opensubtitles",
+                    false,
+                    () => selectSubtitleTrack(null),
+                  )}
+                  {#each includedSubtitleChoices as track (track.id)}
+                    {@render choiceRow(
+                      track.label,
+                      "Included",
+                      selectedTrackId === track.id,
+                      false,
+                      () => selectSubtitleTrack(track),
+                    )}
+                  {/each}
+                  {@render choiceRow(
+                    "More languages…",
+                    "Community",
+                    selectedSubtitleSourceKey === "opensubtitles",
+                    false,
+                    openCommunitySubtitles,
+                  )}
+                </div>
+
+                {#if selectedSubtitleSource?.kind === "opensubtitles" && osExpanded}
+                  <div class="mt-3 space-y-3 border-t border-app-separator pt-3">
+                    <div class="flex flex-wrap items-center gap-2">
+                      <Dropdown
+                        options={languageOptions}
+                        value={osLanguage}
+                        onChange={(code) => (osLanguage = code)}
+                        overlayId="watch-subtitle-language"
+                      />
+                      <button
+                        type="button"
+                        class="inline-flex items-center gap-2 rounded-[10px] border border-apple-blue/40 bg-apple-blue/15 px-3 py-1 text-sm font-semibold text-apple-blue transition-colors hover:bg-apple-blue/25 disabled:opacity-50"
+                        onclick={searchOpenSubtitles}
+                        disabled={osSearching}
+                      >
+                        {#if osSearching}
+                          <span class="h-4 w-4 animate-spin rounded-full border-2 border-apple-blue border-t-transparent"></span>
+                        {/if}
+                        {osSearching ? "Searching…" : osHasSearched ? "Search again" : "Search"}
+                      </button>
+                    </div>
+                    {#if osError}
+                      <p class="text-sm text-apple-red">{osError}</p>
+                    {:else if !osHasSearched && !osSearching}
+                      <p class="text-xs text-app-secondary-label">
+                        Pick a language and press Search to find community subtitles for{" "}
+                        {mediaType === "tv" ? `S${season} E${episode}` : "this title"}.
+                      </p>
+                    {:else if osHasSearched && !osSearching && osTracks.length === 0}
+                      <p class="text-xs text-app-secondary-label">No subtitles found for that language.</p>
+                    {/if}
+                    {#if osTracks.length > 0}
+                      <div class="max-h-56 overflow-y-auto" role="listbox" aria-label="Community subtitles">
+                        {#each osTracks as track (track.id)}
+                          {@render choiceRow(
+                            track.label,
+                            typeof track.downloads === "number"
+                              ? `${track.downloads.toLocaleString()} downloads`
+                              : null,
+                            selectedTrackId === track.id,
+                            false,
+                            () => selectSubtitleTrack(track),
+                          )}
+                        {/each}
+                      </div>
+                    {/if}
+                  </div>
                 {/if}
 
-                <!-- Delay controls (shown when subtitle active) -->
                 {#if selectedTrack}
-                  <span class="h-5 w-px bg-app-separator" aria-hidden="true"></span>
-                  <div class="flex items-center gap-2">
+                  <div class="mt-3 flex items-center gap-2 border-t border-app-separator pt-3">
+                    <span class="text-sm font-medium text-app-secondary-label">Timing</span>
+                    <span class="flex-1"></span>
                     <button
                       type="button"
-                      class="inline-flex h-7 w-7 items-center justify-center rounded-md border border-app-separator bg-app-surface text-app-secondary-label hover:bg-app-surface-hover hover:text-app-label"
+                      class="inline-flex h-7 w-7 items-center justify-center rounded-md border border-app-separator text-app-secondary-label hover:bg-app-surface-hover hover:text-app-label"
                       onclick={() => adjustDelay(-0.25)}
                       aria-label="Subtitles 0.25s earlier"
                     >
@@ -1211,13 +1417,13 @@
                     </button>
                     <button
                       type="button"
-                      class="min-w-[4rem] rounded-md border border-app-separator bg-app-surface px-2 py-1 text-center text-xs font-semibold tabular-nums text-app-secondary-label hover:text-app-label"
+                      class="min-w-[4rem] rounded-md border border-app-separator px-2 py-1 text-center text-xs font-semibold tabular-nums text-app-secondary-label hover:text-app-label"
                       onclick={resetDelay}
                       title="Click to reset"
                     >{formatDelay(subtitleDelay)}</button>
                     <button
                       type="button"
-                      class="inline-flex h-7 w-7 items-center justify-center rounded-md border border-app-separator bg-app-surface text-app-secondary-label hover:bg-app-surface-hover hover:text-app-label"
+                      class="inline-flex h-7 w-7 items-center justify-center rounded-md border border-app-separator text-app-secondary-label hover:bg-app-surface-hover hover:text-app-label"
                       onclick={() => adjustDelay(0.25)}
                       aria-label="Subtitles 0.25s later"
                     >
@@ -1229,54 +1435,36 @@
                 {/if}
               </div>
 
-              <!-- Community subtitle search, shown while that source is picked
-                   and the panel has not been collapsed with Back -->
-              {#if selectedSubtitleSource?.kind === "opensubtitles" && osExpanded}
-                <div class="mt-4 space-y-3 border-t border-app-separator pt-3">
-                  <div class="flex flex-wrap items-center gap-3">
-                    <Dropdown
-                      options={languageOptions}
-                      value={osLanguage}
-                      onChange={(code) => (osLanguage = code)}
-                      overlayId="watch-subtitle-language"
-                    />
-
-                    <button
-                      type="button"
-                      class="inline-flex items-center gap-2 rounded-[10px] border border-apple-blue/40 bg-apple-blue/15 px-3 py-1 text-sm font-semibold text-apple-blue transition-colors hover:bg-apple-blue/25 disabled:opacity-50"
-                      onclick={searchOpenSubtitles}
-                      disabled={osSearching}
-                    >
-                      {#if osSearching}
-                        <span class="h-4 w-4 animate-spin rounded-full border-2 border-apple-blue border-t-transparent"></span>
-                      {/if}
-                      {osSearching ? "Searching…" : osHasSearched ? "Search again" : "Search"}
-                    </button>
-
-                    {#if osTracks.length > 0}
-                      <span class="rounded-full bg-apple-green/15 px-2 py-0.5 text-[10px] font-bold uppercase tracking-wide text-apple-green">
-                        {osTracks.length} file{osTracks.length === 1 ? "" : "s"}
-                      </span>
-                    {/if}
-                  </div>
-
-                  {#if osError}
-                    <p class="text-sm text-apple-red">{osError}</p>
-                  {/if}
-
-                  {#if !osHasSearched && !osSearching && !osError}
-                    <p class="text-xs text-app-secondary-label">
-                      Pick a language and press Search to find community subtitles for{" "}
-                      {mediaType === "tv" ? `S${season} E${episode}` : "this title"}.
-                    </p>
-                  {:else if osHasSearched && !osSearching && osTracks.length === 0 && !osError}
-                    <p class="text-xs text-app-secondary-label">No subtitles found for that language.</p>
-                  {/if}
+              <!-- Quality -->
+              <div>
+                <h2 class="text-xs font-bold uppercase tracking-wide text-app-secondary-label">Quality</h2>
+                <div class="mt-2 lg:max-h-80 lg:overflow-y-auto" role="listbox" aria-label="Quality">
+                  {@render choiceRow(
+                    "Auto",
+                    "Adjusts to your connection",
+                    selectedQuality === "auto",
+                    false,
+                    () => selectQuality("auto"),
+                  )}
+                  {#each qualityChoices as { quality, hint } (quality.id)}
+                    {@render choiceRow(
+                      quality.label,
+                      hint,
+                      selectedQuality === quality.id,
+                      false,
+                      () => selectQuality(String(quality.id)),
+                    )}
+                  {/each}
                 </div>
-              {/if}
+                {#if qualityChoices.length === 0}
+                  <p class="mt-2 text-xs text-app-secondary-label">
+                    Quality adjusts automatically for this option.
+                  </p>
+                {/if}
+              </div>
             </div>
-          </div>
-        </div>
+          {/if}
+        </section>
       </div>
     </div>
   {/if}

@@ -41,7 +41,13 @@ export interface SubtitleTrack {
 }
 
 export interface Stream {
-  /** Human-readable server name, e.g. "vRapid" */
+  /**
+   * Unique id within one /sources result. Providers return duplicate
+   * names (e.g. three "Hexa" streams), so selection / failover state
+   * must key on this, never on `name`.
+   */
+  id: string;
+  /** Human-readable server name, e.g. "vRapid" (not unique) */
   name: string;
   /** Origin URL to use as RefererOrigin header during playback */
   origin: string;
@@ -328,6 +334,7 @@ function parseUnifiedStream(payload: any): Stream | null {
   if (typeof payload.is4k === "boolean") is4k = payload.is4k;
 
   return {
+    id: "",
     name: payload.name,
     origin: payload.origin,
     url: payload.url,
@@ -425,6 +432,7 @@ export async function getStream(
         if (legacyParsed) {
           const rawServer = (rawStream as any).server || {};
           streams.push({
+            id: "",
             name: typeof rawServer.name === "string" ? rawServer.name : "Unknown",
             origin: legacyParsed.origin,
             url: legacyParsed.url,
@@ -442,14 +450,13 @@ export async function getStream(
       );
     }
 
-    // Server dropdown is keyed by name; providers may return duplicates
-    // (e.g. Hexa HLS + MP4s all named "Hexa") which breaks keyed rendering.
-    const seen = new Map<string, number>();
-    for (const stream of streams) {
-      const count = (seen.get(stream.name) ?? 0) + 1;
-      seen.set(stream.name, count);
-      if (count > 1) stream.name = `${stream.name} ${stream.type.toUpperCase()} ${count}`;
-    }
+    // Providers may return duplicate names (e.g. Hexa HLS + MP4s all
+    // named "Hexa"). Keep the real name for display and give every
+    // stream a unique id; selection and failed-server tracking key on
+    // the id so duplicates fail over independently.
+    streams.forEach((stream, index) => {
+      stream.id = `stream-${index}`;
+    });
 
     return { streams };
   }
@@ -460,6 +467,7 @@ export async function getStream(
     return {
       streams: [
         {
+          id: "stream-0",
           name: "Default",
           origin: singleLegacy.origin,
           url: singleLegacy.url,
@@ -474,6 +482,7 @@ export async function getStream(
   // Also try unified single object (just in case backend returns single stream object)
   const singleUnified = parseUnifiedStream(payload);
   if (singleUnified) {
+    singleUnified.id = "stream-0";
     return { streams: [singleUnified] };
   }
 
