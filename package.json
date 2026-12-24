@@ -25,6 +25,7 @@
     "@harshmandan/svaul": "^2.0.0",
     "@tailwindcss/vite": "^4.3.3",
     "hls.js": "^1.6.16",
+    "reold-shared": "github:reold/reold-shared#7eedb8169bad2b1dcdce0d3c2ad1a62b534d61c9",
     "tailwindcss": "^4.3.3"
   }
 }
