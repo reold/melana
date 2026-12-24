@@ -1,9 +1,20 @@
 <script lang="ts">
+  import { onMount } from "svelte";
   import favicon from "$lib/assets/favicon.svg";
   import { page } from "$app/state";
   import "../app.css";
 
   let { children } = $props();
+
+  // Wake the Render proxier while the user browses the catalog.
+  // Cold start measured 2026-12-24: 14.79s first hit, 0.63s warm.
+  // preconnect alone does not start a spun-down instance.
+  onMount(() => {
+    const origin =
+      import.meta.env.PUBLIC_STREAM_PROXY_ORIGIN ||
+      "https://melana-rs.onrender.com";
+    fetch(`${origin}/`, { mode: "no-cors" }).catch(() => {});
+  });
 
   // Fallback per-route titles. Pages set their own <svelte:head> titles where
   // possible, but a page whose template uses two-way component bindings (e.g.
