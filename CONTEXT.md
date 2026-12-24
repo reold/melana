@@ -71,3 +71,6 @@ Check: `bun run check`.
 - BASE_PATH emptied for subdomain root; static/CNAME added.
 - Note: GitHub Actions publishing ignores CNAME files — custom domain
   must also be set in repo Settings > Pages (PAT API PUT returns 403).
+
+## Auth gate (2026-12-24)
+Melana is gated behind Reold Google sign-in: `src/routes/+layout.svelte` checks `https://auth.reold.top/me` with the shared `.reold.top` session cookie and renders only a sign-in screen signed-out (children/proxier wake-up run only authed; 30-day localStorage hint covers network blips, 401 always gates). GoogleSignin from reold-shared (pinned in package.json), also in Settings > Account. Client-side gate only — proxier API is not auth-enforced.
