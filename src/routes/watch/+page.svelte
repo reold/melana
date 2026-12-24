@@ -1275,16 +1275,14 @@
           {#if castState !== "unavailable" && source && source.type !== "dash"}
             <button
               type="button"
-              class="inline-flex items-center gap-1.5 rounded-lg px-2 py-1.5 text-sm font-semibold {castState === 'casting' ? 'text-apple-blue' : 'text-app-secondary-label hover:bg-apple-white/10 hover:text-app-label'} disabled:opacity-50"
+              class="inline-flex min-h-11 items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-sm font-semibold {castState === 'casting' ? 'text-apple-blue' : 'text-app-secondary-label hover:bg-apple-white/10 hover:text-app-label'} disabled:opacity-50"
               onclick={toggleCast}
               disabled={castState === "connecting"}
               aria-label={castState === "casting" ? "Stop casting" : "Cast to device"}
               title={castState === "casting" ? "Stop casting" : "Cast to device"}
             >
-              <svg class="h-5 w-5" xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" stroke-width="1.5" stroke="currentColor" aria-hidden="true">
-                <path stroke-linecap="round" stroke-linejoin="round" d="M3.75 5.25h16.5a.75.75 0 0 1 .75.75v9a.75.75 0 0 1-.75.75h-6.75M3.75 5.25A.75.75 0 0 0 3 6v3.75M3.75 5.25v3.75M3 9.75V18a.75.75 0 0 0 .75.75H9m-6-9h.008v.008H3V9.75Zm0 3h.008v.008H3v-.008Zm0 3h.008v.008H3v-.008Zm3.75-3c1.036 0 1.875.84 1.875 1.875V18M6.75 9.75A5.25 5.25 0 0 1 12 15v3" />
-              </svg>
-              {#if castState === "connecting"}Connecting…{:else if castState === "casting"}Casting{/if}
+              <svg class="h-6 w-6 shrink-0" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M1 18v3h3c0-1.66-1.34-3-3-3zm0-4v2c2.76 0 5 2.24 5 5h2c0-3.87-3.13-7-7-7zm0-4v2c4.97 0 9 4.03 9 9h2c0-6.08-4.93-11-11-11zm20-7H3c-1.1 0-2 .9-2 2v3h2V5h18v14h-7v2h7c1.1 0 2-.9 2-2V5c0-1.1-.9-2-2-2z"/></svg>
+              {#if castState === "connecting"}Connecting…{:else if castState === "casting"}Casting{:else}Cast{/if}
             </button>
           {/if}
           {#if castError}
