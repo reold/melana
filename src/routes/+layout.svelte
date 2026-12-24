@@ -7,16 +7,18 @@
   let { children } = $props();
 
   // Login gate: Melana is unusable signed-out. Session is the shared
-  // .reold.top cookie from auth.reold.top (Google). Children (and the
+  // .reold.top cookie from auth.reold.top. Children (and the
   // proxier wake-up) only run once /me confirms a session. A recent
   // successful check is cached so a network blip doesn't lock out a
   // signed-in user; a 401 always gates.
   let authState = $state<"checking" | "authed" | "anon">("checking");
   let GoogleSignin: any = $state(null);
+  let DiscordSignin: any = $state(null);
 
   onMount(async () => {
     const mod = await import("reold-shared");
     GoogleSignin = mod.GoogleSignin;
+    DiscordSignin = mod.DiscordSignin;
     mod.processAuthFromUrl();
     // Popup sign-in fills the shared store; unlock when it does.
     mod.currentUser.subscribe((u: unknown) => {
@@ -89,8 +91,8 @@
   >
     <h1 class="text-6xl font-extrabold tracking-tight">Melana</h1>
     <p class="mt-3 max-w-sm text-app-secondary-label">
-      Sign in with your Reold account to watch. One account across Melana,
-      Svara and reold.top.
+      Sign in with your Reold account to watch. One Reold account, across
+      all Reold apps.
     </p>
     <div class="mt-8">
       {#if authState === "checking"}
@@ -98,8 +100,11 @@
           class="inline-block h-5 w-5 animate-spin rounded-full border-2 border-app-secondary-label border-t-transparent"
           aria-label="Checking sign-in"
         ></span>
-      {:else if GoogleSignin}
-        <GoogleSignin />
+      {:else if GoogleSignin && DiscordSignin}
+        <div class="flex flex-col items-center gap-2">
+          <GoogleSignin />
+          <DiscordSignin />
+        </div>
       {/if}
     </div>
   </main>

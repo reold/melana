@@ -6,13 +6,15 @@
   import ContourTexture from "$lib/assets/contour-texture";
   import { proxyOrigin } from "$lib/streaming/client";
 
-  // GoogleSignin is client-only (reold-shared touches localStorage at import
+  // Sign-in components are client-only (reold-shared touches localStorage at import
   // time) so lazy-load it in onMount to keep prerender pure. initAuth()
   // discovers the shared .reold.top session cookie via auth.reold.top/me.
   let GoogleSignin: any = $state(null);
+  let DiscordSignin: any = $state(null);
   onMount(async () => {
     const mod = await import("reold-shared");
     GoogleSignin = mod.GoogleSignin;
+    DiscordSignin = mod.DiscordSignin;
     mod.processAuthFromUrl();
     await mod.initAuth();
   });
@@ -316,19 +318,22 @@
 
   <div class="max-w-7xl mx-auto px-5 pb-10">
     <div class="grid grid-cols-1 lg:grid-cols-2 gap-6">
-      <!-- Account: shared Reold sign-in (Google, .reold.top cookie SSO) -->
+      <!-- Account: shared Reold sign-in (.reold.top cookie SSO) -->
       <section class="rounded-2xl border border-app-separator bg-app-surface p-4">
         <div class="flex items-center gap-2 px-1 pb-3">
           <h2 class="text-lg font-bold">Account</h2>
         </div>
         <div class="rounded-xl border border-app-separator bg-app-canvas/60 p-4">
-          {#if GoogleSignin}
-            <GoogleSignin />
+          {#if GoogleSignin && DiscordSignin}
+            <div class="flex flex-col items-start gap-2">
+              <GoogleSignin />
+              <DiscordSignin />
+            </div>
           {:else}
             <p class="text-sm text-app-secondary-label">Loading sign-in…</p>
           {/if}
           <p class="mt-3 text-xs text-app-secondary-label">
-            One Reold account across Svara, Melana and reold.top.
+            One Reold account, across all Reold apps.
           </p>
         </div>
       </section>
