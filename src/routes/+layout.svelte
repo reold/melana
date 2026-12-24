@@ -4,6 +4,7 @@
   import { page } from "$app/state";
   import "../app.css";
   import { updateAvailable, applyUpdate, watchForUpdates } from "$lib/pwa";
+  import { watchServerStatus } from "$lib/state/server-status";
 
   let { children } = $props();
 
@@ -48,13 +49,12 @@
     });
     await mod.initAuth();
     if (authState === "authed") {
-      // Wake the Render proxier while the user browses the catalog.
-      // Cold start measured 2026-12-24: 14.79s first hit, 0.63s warm.
-      // preconnect alone does not start a spun-down instance.
-      const origin =
-        import.meta.env.PUBLIC_STREAM_PROXY_ORIGIN ||
-        "https://melana-rs.onrender.com";
-      fetch(`${origin}/`, { mode: "no-cors" }).catch(() => {});
+      // Wake the Render proxier while the user browses the catalog,
+      // and watch its status: a cold start (measured 2026-12-24:
+      // 14.79s first hit, 0.63s warm) shows the small "Server warming
+      // up" badge near Browse until it answers. preconnect alone does
+      // not start a spun-down instance.
+      watchServerStatus();
     }
   });
 

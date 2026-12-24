@@ -4,6 +4,7 @@
   import { resolve } from "$app/paths";
   import ContourTexture from "$lib/assets/contour-texture";
   import Dropdown from "$lib/common/Dropdown.svelte";
+  import ServerWarmingBadge from "$lib/common/ServerWarmingBadge.svelte";
   import TagsSelect from "$lib/common/TagSelect.svelte";
   import VirtualPosterGrid from "$lib/browse/VirtualPosterGrid.svelte";
   import MediaDetailsSheet, {
@@ -357,9 +358,12 @@
     ></div>
     <div class="texture-fade" aria-hidden="true"></div>
     <div class="relative z-10 max-w-7xl mx-auto flex items-center justify-between gap-4">
-      <h1 class="text-5xl font-extrabold leading-none tracking-tight">
-        Browse
-      </h1>
+      <div class="flex flex-wrap items-center gap-x-3 gap-y-2">
+        <h1 class="text-5xl font-extrabold leading-none tracking-tight">
+          Browse
+        </h1>
+        <ServerWarmingBadge />
+      </div>
       <a
         href={resolve("/settings")}
         class="inline-flex items-center justify-center rounded-lg p-2 text-app-secondary-label transition-colors hover:bg-apple-white/10 hover:text-app-label"

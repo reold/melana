@@ -21,6 +21,8 @@
   } from "$lib/streaming/cast";
   import { attachHls, type HlsAttachment, type HlsQuality, type HlsQualitySelection } from "$lib/streaming/hls";
   import Dropdown, { type DropdownOption } from "$lib/common/Dropdown.svelte";
+  import ServerWarmingBadge from "$lib/common/ServerWarmingBadge.svelte";
+  import { markServerOnline } from "$lib/state/server-status";
   import {
     closeTopOverlay,
     registerOverlay,
@@ -893,6 +895,9 @@
     void getStream(mediaType, idParam, season, episode, controller.signal, titleParam)
       .then((result) => {
         if (controller.signal.aborted) return;
+        // A /sources answer proves the server is awake; clear any
+        // warming badge immediately.
+        markServerOnline();
         streamResult = result;
         failedServers = new Set();
         // Auto best default: first playable option in server order.
@@ -1298,9 +1303,12 @@
     <div class="relative bg-black">
       <div class="relative aspect-video w-full bg-app-surface">
         {#if loading}
-          <div class="flex h-full items-center justify-center gap-3 text-app-secondary-label" aria-live="polite">
-            <span class="h-5 w-5 animate-spin rounded-full border-2 border-app-secondary-label border-t-transparent"></span>
-            Finding your video…
+          <div class="flex h-full flex-col items-center justify-center gap-3 text-app-secondary-label" aria-live="polite">
+            <span class="flex items-center gap-3">
+              <span class="h-5 w-5 animate-spin rounded-full border-2 border-app-secondary-label border-t-transparent"></span>
+              Finding your video…
+            </span>
+            <ServerWarmingBadge />
           </div>
         {:else if error}
           <div class="flex h-full flex-col items-center justify-center px-6 text-center">
@@ -1349,6 +1357,7 @@
             </svg>
           </button>
           <h1 class="text-2xl font-extrabold tracking-tight">{displayTitle}</h1>
+          <ServerWarmingBadge />
           {#if castState !== "unavailable" && source && source.type !== "dash"}
             <button
               type="button"

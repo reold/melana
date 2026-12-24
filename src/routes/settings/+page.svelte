@@ -6,6 +6,8 @@
   import ContourTexture from "$lib/assets/contour-texture";
   import { proxyOrigin } from "$lib/streaming/client";
   import { closeTopOverlay } from "$lib/state/overlay-back";
+  import ServerWarmingBadge from "$lib/common/ServerWarmingBadge.svelte";
+  import { markServerOnline, noteServerWarming } from "$lib/state/server-status";
 
   // Sign-in components are client-only (reold-shared touches localStorage at import
   // time) so lazy-load it in onMount to keep prerender pure. initAuth()
@@ -161,6 +163,7 @@
       for (const delayMs of [0, 2000, 5000, 10000, 20000]) {
         if (delayMs) {
           proxyWaking = true;
+          noteServerWarming();
           await new Promise<void>((resolve) => {
             const timer = setTimeout(resolve, delayMs);
             controller.signal.addEventListener(
@@ -190,6 +193,7 @@
         }
       }
       if (raw == null) throw lastReason ?? new Error("server check failed");
+      markServerOnline();
 
       const num = (value: any): number =>
         typeof value === "number" && Number.isFinite(value) ? value : 0;
@@ -359,6 +363,7 @@
       <section class="rounded-2xl border border-app-separator bg-app-surface p-4">
         <div class="flex items-center gap-2 px-1 pb-3">
           <h2 class="text-lg font-bold">Server</h2>
+          <ServerWarmingBadge />
           {#if proxyStatus}
             {@const online = proxyStatus.status === "online"}
             <span class="inline-flex items-center gap-1.5 rounded-full px-2 py-0.5 text-[11px] font-bold uppercase tracking-wide {online ? 'bg-apple-green/15 text-apple-green' : 'bg-apple-red/15 text-apple-red'}">

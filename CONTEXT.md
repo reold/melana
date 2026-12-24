@@ -1,3 +1,20 @@
+## 2026-12-24 — Server warming badge
+
+- Owner asked for a small warning icon + "Server warming up" near
+  Browse while the proxier cold-starts, gone once online. Shared
+  status store (`src/lib/state/server-status.ts`): layout starts a
+  monitored health probe after the login gate (replacing the blind
+  no-cors wake ping); badge (`ServerWarmingBadge.svelte`, amber
+  triangle pill) appears only if the probe is pending >1.2s or fails
+  once — warm loads (~0.5s) never flash it — retries across the wake
+  window, then "Server unreachable" with quiet 30s re-probes until it
+  answers; offline shows "You're offline" and re-probes on reconnect.
+  Returning to a stale tab (>5min) re-probes quietly. Same badge in
+  Browse header (next to the title), Watch title row + under
+  "Finding your video…", and Settings Server card header; a
+  successful Settings check or /sources answer clears it instantly.
+  Owner-requested copy, like the Server stats card exception.
+
 ## 2026-12-24 — Server card wake retries
 
 - Settings Server card showed "Couldn't check the server right now"
