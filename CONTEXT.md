@@ -5,6 +5,23 @@ via TMDB, HLS playback via melana-rs proxier + spadik fast proxy).
 Build: `PUBLIC_TMDB_API_KEY=<key> bun run build` (adapter-static).
 Check: `bun run check`.
 
+## 2026-12-24 — installable PWA
+
+- `static/manifest.webmanifest`: Melana, standalone, start `/browse/`,
+  scope `/`, black theme/background, icons 72–512 + maskable 192/512 +
+  apple-touch 180 in `static/icons/` (brand bolt on black, regenerate
+  with `scripts/generate-icons.py`). iOS meta in `src/app.html`.
+- `src/service-worker.ts` (SvelteKit auto-registers): precaches app
+  shell (build + static files) versioned; navigations network-first
+  with offline shell fallback; same-origin assets cache-first; TMDB
+  posters stale-while-revalidate (capped 300). Never intercepts
+  non-GET, range, media (.m3u8/.ts/.mp4/.vtt…), or cross-origin other
+  than TMDB images — auth/proxier/fast-proxy/TMDB API untouched, so
+  HLS + login gate behave exactly as before.
+- Updates wait: `src/lib/pwa.ts` + layout banner ("Update available /
+  Reload / Later"); new worker activates only on user tap
+  (SKIP_WAITING), never mid-watch. Checks hourly + on visibility.
+
 ## 2026-12-24 — promoted from melana-beta
 
 - This codebase (formerly reold/melana-beta) is now reold/melana main,

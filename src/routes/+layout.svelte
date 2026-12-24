@@ -3,6 +3,7 @@
   import favicon from "$lib/assets/favicon.svg";
   import { page } from "$app/state";
   import "../app.css";
+  import { updateAvailable, applyUpdate, watchForUpdates } from "$lib/pwa";
 
   let { children } = $props();
 
@@ -16,6 +17,7 @@
   let DiscordSignin: any = $state(null);
 
   onMount(async () => {
+    watchForUpdates();
     const mod = await import("reold-shared");
     GoogleSignin = mod.GoogleSignin;
     DiscordSignin = mod.DiscordSignin;
@@ -100,4 +102,26 @@ Sign in with your Reold account to watch.
       {/if}
     </div>
   </main>
+{/if}
+
+{#if $updateAvailable}
+  <div
+    class="fixed inset-x-0 bottom-4 z-50 mx-auto flex w-fit items-center gap-3 rounded-full bg-app-surface px-4 py-2 text-sm text-app-label shadow-lg"
+    role="status"
+  >
+    <span>Update available</span>
+    <button
+      class="font-semibold text-apple-blue"
+      onclick={applyUpdate}
+    >
+      Reload
+    </button>
+    <button
+      class="text-app-secondary-label"
+      aria-label="Dismiss update"
+      onclick={() => updateAvailable.set(false)}
+    >
+      Later
+    </button>
+  </div>
 {/if}
