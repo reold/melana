@@ -13,6 +13,7 @@
   import { onMount } from "svelte";
   import { fade, fly } from "svelte/transition";
   import { cubicOut } from "svelte/easing";
+  import { pullStart, pullMove, pullEnd, type PullState } from "./sheet-pull";
 
   interface Props {
     item: MediaSummary | null;
@@ -113,6 +114,53 @@
     window.addEventListener("keydown", handleKeydown);
     return () => window.removeEventListener("keydown", handleKeydown);
   });
+
+  // Pull-to-close from the scroll content itself. The scroll container is
+  // data-svaul-drawer-no-drag so inner scroll is always native (removing
+  // that flag let svaul capture every touch and broke scrolling). This
+  // action only takes over a deliberate pull-down at scrollTop 0, drags
+  // the drawer with the finger, and closes past the threshold/flick.
+  function pullToClose(node: HTMLElement) {
+    let state: PullState | null = null;
+    let drawer: HTMLElement | null = null;
+    let baseTransform = "";
+    const onStart = (e: TouchEvent) => {
+      const t = e.touches[0];
+      state = pullStart(t.clientX, t.clientY, node.scrollTop, e.timeStamp);
+      drawer = node.closest<HTMLElement>("[data-svaul-drawer]");
+      baseTransform = drawer?.style.transform ?? "";
+    };
+    const onMove = (e: TouchEvent) => {
+      if (!state) return;
+      const t = e.touches[0];
+      if (pullMove(state, t.clientX, t.clientY, node.scrollTop, e.timeStamp) !== "pull") return;
+      e.preventDefault();
+      if (drawer) {
+        drawer.style.transition = "none";
+        drawer.style.transform = `${baseTransform} translate3d(0, ${state.dy}px, 0)`;
+      }
+    };
+    const onEnd = () => {
+      if (!state) return;
+      const verdict = pullEnd(state);
+      state = null;
+      if (verdict === "close") { open = false; return; }
+      if (drawer) {
+        drawer.style.transition = "transform 240ms cubic-bezier(0.32, 0.72, 0, 1)";
+        drawer.style.transform = baseTransform;
+      }
+    };
+    node.addEventListener("touchstart", onStart, { passive: true });
+    node.addEventListener("touchmove", onMove, { passive: false });
+    node.addEventListener("touchend", onEnd, { passive: true });
+    node.addEventListener("touchcancel", onEnd, { passive: true });
+    return { destroy() {
+      node.removeEventListener("touchstart", onStart);
+      node.removeEventListener("touchmove", onMove);
+      node.removeEventListener("touchend", onEnd);
+      node.removeEventListener("touchcancel", onEnd);
+    }};
+  }
 
   function watchTitle() {
     if (!shown) return;
@@ -418,12 +466,9 @@
       </div>
     {/snippet}
 
-    <!-- No data-svaul-drawer-no-drag here: svaul's gesture engine is
-         direction-aware — inner content scrolls normally, but a
-         pull-down at scrollTop 0 drags the sheet with the finger,
-         snapping back / to compact on a slow release and dismissing
-         on a flick. The old no-drag flag (expanded only) broke that. -->
-    <div class="min-h-0 flex-1 touch-pan-y overflow-y-auto overscroll-contain">
+    <!-- data-svaul-drawer-no-drag: inner scroll must stay native.
+         Pull-to-close at the very top is handled by pullToClose. -->
+    <div data-svaul-drawer-no-drag use:pullToClose class="min-h-0 flex-1 touch-pan-y overflow-y-auto overscroll-contain">
       {#if shown}
         <div class="px-5 pb-6">
           <div class="flex gap-4">

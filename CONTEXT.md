@@ -1,3 +1,11 @@
+## 2026-12-24 — Sheet scroll regression fix
+
+- Removing data-svaul-drawer-no-drag (933b353) let svaul capture all
+  touches and broke inner sheet scrolling. Restored no-drag; pull-to-
+  close is now custom (sheet-pull.ts): engages only at scrollTop 0 on
+  a deliberate downward pull, drags drawer, closes past threshold/
+  flick, otherwise native scroll always wins.
+
 ## 2026-12-24 — Server stats card (visual, compact)
 
 - Settings Server card restored at owner request: proxier health
