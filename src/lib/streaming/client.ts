@@ -432,6 +432,7 @@ export async function getStream(
   const path = title ? `${basePath}?title=${encodeURIComponent(title)}` : basePath;
   const response = await fetch(`${proxyOrigin}${path}`, {
     signal,
+    cache: "no-store",
     headers: { Accept: "application/json" },
   });
 

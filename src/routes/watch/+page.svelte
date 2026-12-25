@@ -908,20 +908,27 @@
         // new sources in. Existing stream objects keep identity, so the
         // playing source is not re-attached and position is preserved.
         {
-          setTimeout(() => {
-            if (controller.signal.aborted) return;
-            void getStream(mediaType, idParam, season, episode, controller.signal, titleParam)
-              .then((again) => {
-                if (controller.signal.aborted || !streamResult) return;
-                const have = new Set(streamResult.streams.map((x) => x.url));
-                const fresh = again.streams.filter((x) => !have.has(x.url));
-                if (!fresh.length) return;
-                const base = streamResult.streams.length;
-                fresh.forEach((x, i) => (x.id = `stream-${base + i}`));
-                streamResult = { streams: [...streamResult.streams, ...fresh] };
-              })
-              .catch(() => {});
-          }, 5000);
+          // Race-to-enough first answers can be sparse (Hexa-only
+          // while MeowTV/Cinejoy still run); stragglers land in the
+          // proxier cache incrementally over ~35s. Merge repeatedly
+          // until the list looks full.
+          for (const delay of [5000, 15000, 35000]) {
+            setTimeout(() => {
+              if (controller.signal.aborted) return;
+              if ((streamResult?.streams.length ?? 0) >= 4) return;
+              void getStream(mediaType, idParam, season, episode, controller.signal, titleParam)
+                .then((again) => {
+                  if (controller.signal.aborted || !streamResult) return;
+                  const have = new Set(streamResult.streams.map((x) => x.url));
+                  const fresh = again.streams.filter((x) => !have.has(x.url));
+                  if (!fresh.length) return;
+                  const base = streamResult.streams.length;
+                  fresh.forEach((x, i) => (x.id = `stream-${base + i}`));
+                  streamResult = { streams: [...streamResult.streams, ...fresh] };
+                })
+                .catch(() => {});
+            }, delay);
+          }
         }
       })
       .catch((reason: unknown) => {
