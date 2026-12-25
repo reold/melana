@@ -1584,14 +1584,15 @@
                 {@render sectionHead("quality", "Quality", currentQualityLabel)}
                 {#if openSection === "quality"}
                   <div class="pb-3">
-                    <div class="flex flex-wrap gap-1.5" role="listbox" aria-label="Quality">
-                      {@render chip("Auto", selectedQuality === "auto", () => selectQuality("auto"))}
-                      {#each qualityChoices as { quality } (quality.id)}
-                        {@render chip(quality.label, selectedQuality === quality.id, () => selectQuality(String(quality.id)))}
-                      {/each}
-                    </div>
-                    {#if qualityChoices.length === 0}
-                      <p class="mt-2 text-xs text-app-secondary-label">{source?.type === "mp4" ? "Only one quality is available for this option." : "Quality adjusts automatically for this option."}</p>
+                    {#if qualityChoices.length > 1}
+                      <div class="flex flex-wrap gap-1.5" role="listbox" aria-label="Quality">
+                        {@render chip("Auto", selectedQuality === "auto", () => selectQuality("auto"))}
+                        {#each qualityChoices as { quality } (quality.id)}
+                          {@render chip(quality.label, selectedQuality === quality.id, () => selectQuality(String(quality.id)))}
+                        {/each}
+                      </div>
+                    {:else}
+                      <p class="text-xs text-app-secondary-label">{qualityChoices.length === 1 ? `Only ${qualityChoices[0].quality.label} is available for this option.` : source?.type === "mp4" ? "Only one quality is available for this option." : "Quality adjusts automatically for this option."}</p>
                     {/if}
                   </div>
                 {/if}

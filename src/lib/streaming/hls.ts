@@ -289,6 +289,9 @@ export function attachHls(
     startLevel: 0,
     startPosition: 0,
     startFragPrefetch: true,
+    // Auto after a manual lowest pin otherwise inherits the 500kbps
+    // default estimate and stays at the bottom rendition.
+    abrEwmaDefaultEstimate: 4_000_000,
     maxBufferLength: 12,
     maxMaxBufferLength: 120,
     highBufferWatchdogPeriod: 1.5,
@@ -359,11 +362,18 @@ export function attachHls(
       hls.nextLevel = -1;
       hls.loadLevel = -1;
     } else if (hls.levels.length > quality) {
-      // Setting all three prevents a pending ABR choice from immediately
-      // replacing the user's manual selection.
-      hls.currentLevel = quality;
-      hls.nextLevel = quality;
-      hls.loadLevel = quality;
+      if (started) {
+        // Smooth switch at the next fragment. currentLevel flushes
+        // the buffer and re-downloads the current segment through
+        // the slow proxy — with 10-18s segments that stalls for
+        // tens of seconds and reads as "quality change broken".
+        hls.nextLevel = quality;
+        hls.loadLevel = quality;
+      } else {
+        hls.currentLevel = quality;
+        hls.nextLevel = quality;
+        hls.loadLevel = quality;
+      }
     }
     options.onQualityChange?.(selectedQuality);
   };
