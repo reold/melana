@@ -70,6 +70,10 @@
   });
 
   let loading = $state(false);
+  // True while background merge-refetches may still add sources
+  // (sparse first answer). Drives the "Finding more sources" loader;
+  // cleared when the list fills or the last merge attempt finishes.
+  let findingMoreSources = $state(false);
   let error = $state<string | null>(null);
   // Options that already failed for this title; on a fatal error we
   // advance to the next untried one instead of dead-ending. Reactive
@@ -554,7 +558,7 @@
     if (!currentChoice) return "Playback settings";
     const parts = [currentChoice.label];
     const n = sourceChoices.filter((c) => !c.unsupported && !c.failed).length;
-    if (n > 0) parts.push(`${n} source${n === 1 ? "" : "s"}`);
+    if (n > 0) parts.push(`${n} source${n === 1 ? "" : "s"}${findingMoreSources ? " · finding more" : ""}`);
     parts.push(
       selectedTrack ? `${languageName(selectedTrack.label)} subtitles` : "Subtitles off",
     );
@@ -888,6 +892,7 @@
     if (!mediaType || !validRequest) return;
     const controller = new AbortController();
     loading = true;
+    findingMoreSources = false;
     error = null;
     switchedNotice = null;
     streamResult = null;
@@ -910,25 +915,38 @@
         {
           // Race-to-enough first answers can be sparse (Hexa-only
           // while MeowTV/Cinejoy still run); stragglers land in the
-          // proxier cache incrementally over ~35s. Merge repeatedly
-          // until the list looks full.
-          for (const delay of [5000, 15000, 35000]) {
+          // proxier cache incrementally. Merge repeatedly until the
+          // list looks full, showing a loader meanwhile so a sparse
+          // first answer never looks like the final list.
+          const delays = [2500, 6000, 12000, 20000, 32000, 45000];
+          if (result.streams.length < 4) findingMoreSources = true;
+          delays.forEach((delay, i) => {
             setTimeout(() => {
               if (controller.signal.aborted) return;
-              if ((streamResult?.streams.length ?? 0) >= 4) return;
+              if ((streamResult?.streams.length ?? 0) >= 4) {
+                findingMoreSources = false;
+                return;
+              }
               void getStream(mediaType, idParam, season, episode, controller.signal, titleParam)
                 .then((again) => {
                   if (controller.signal.aborted || !streamResult) return;
                   const have = new Set(streamResult.streams.map((x) => x.url));
                   const fresh = again.streams.filter((x) => !have.has(x.url));
-                  if (!fresh.length) return;
-                  const base = streamResult.streams.length;
-                  fresh.forEach((x, i) => (x.id = `stream-${base + i}`));
-                  streamResult = { streams: [...streamResult.streams, ...fresh] };
+                  if (fresh.length) {
+                    const base = streamResult.streams.length;
+                    fresh.forEach((x, j) => (x.id = `stream-${base + j}`));
+                    streamResult = { streams: [...streamResult.streams, ...fresh] };
+                  }
                 })
-                .catch(() => {});
+                .catch(() => {})
+                .finally(() => {
+                  if (controller.signal.aborted) return;
+                  if ((streamResult?.streams.length ?? 0) >= 4 || i === delays.length - 1) {
+                    findingMoreSources = false;
+                  }
+                });
             }, delay);
-          }
+          });
         }
       })
       .catch((reason: unknown) => {
@@ -1434,7 +1452,12 @@
             aria-expanded={settingsOpen}
           >
             <span class="min-w-0 flex-1">
-              <span class="block truncate text-sm font-semibold">{settingsSummary}</span>
+              <span class="flex items-center gap-2 truncate text-sm font-semibold">
+                {#if findingMoreSources}
+                  <span class="h-3.5 w-3.5 shrink-0 animate-spin rounded-full border-2 border-apple-blue border-t-transparent" aria-hidden="true"></span>
+                {/if}
+                <span class="truncate">{settingsSummary}</span>
+              </span>
               {#if switchedNotice}
                 <span class="mt-0.5 block text-xs text-app-secondary-label">{switchedNotice}</span>
               {/if}
@@ -1475,6 +1498,18 @@
                     {:else}
                       <p class="py-2 text-sm text-app-secondary-label">Finding options…</p>
                     {/each}
+                    {#if findingMoreSources}
+                      <div class="py-2" role="status" aria-live="polite" aria-label="Finding more sources">
+                        <div class="flex items-center gap-2.5 py-1.5">
+                          <span class="h-4 w-4 shrink-0 animate-spin rounded-full border-2 border-apple-blue border-t-transparent" aria-hidden="true"></span>
+                          <span class="text-sm text-app-secondary-label">Finding more sources…</span>
+                        </div>
+                        <div class="animate-pulse space-y-2 pt-1" aria-hidden="true">
+                          <div class="h-9 rounded-xl bg-app-surface-hover"></div>
+                          <div class="h-9 w-4/5 rounded-xl bg-app-surface-hover"></div>
+                        </div>
+                      </div>
+                    {/if}
                   </div>
                 {/if}
               </div>

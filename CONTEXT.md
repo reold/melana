@@ -1,3 +1,12 @@
+## 2026-12-25 — Finding-more-sources loader
+
+- Sparse first /sources answers (Hexa-only while stragglers run) looked
+  final. Watch page now shows a spinner + skeleton rows + "Finding more
+  sources…" in the Source list (and a spinner + "finding more" in the
+  closed summary) until merge-refetches fill the list (>=4) or the last
+  attempt (~45s) finishes. Merge cadence denser: 2.5/6/12/20/32/45s.
+  Loader is real state, never shown when first answer is already full.
+
 ## 2026-12-25 — Chromecast black-screen fix
 
 - Cast loaded then dropped to black screen/blue icon. Verified on
