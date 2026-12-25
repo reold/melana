@@ -263,3 +263,11 @@ drag is suppressed. Backdrop dim/blur are driven per-frame
 closed — so open/close/header-drag/body-drag all fade in step; before,
 svaul kept the snap overlay at opacity 1 through close and the blur
 vanished instantly on unmount.
+
+## Cast startup warm (2026-12-25)
+castMedia probes manifest + prefetches 3 segments around start
+position in parallel with device picker, warming proxier cache;
+previously probe ran after session started, serialising picker ->
+500KB manifest -> first segment on blue-icon screen. Segment format
+probe unchanged (fMP4 vs TS). Proxier companion: body-sniff mime
+override for rotating segment disguises (cast mid-playback death).

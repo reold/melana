@@ -135,11 +135,19 @@ export function initCast(): Promise<boolean> {
 }
 
 /**
- * True when the HLS manifest uses fragmented-MP4 segments (EXT-X-MAP or
- * .m4s/.mp4 segment URIs). Follows one master->variant hop. Any failure
- * means TS, the provider norm.
+ * Probe the HLS manifest once: segment format (fMP4 vs TS) plus the
+ * segment URLs around the start position, so they can be warmed in
+ * the proxy cache while the device picker is open. Receiver startup
+ * otherwise serialises picker -> manifest (500KB on long titles) ->
+ * first segment through the Render proxy (buffered whole, seconds),
+ * all on the blue-icon screen. Follows one master->variant hop
+ * (lowest variant for the probe; receiver picks its own). Any failure
+ * means TS with no warming, the provider norm.
  */
-async function manifestUsesFmp4(url: string): Promise<boolean> {
+async function probeManifest(
+  url: string,
+  startTime: number,
+): Promise<{ fmp4: boolean; warmUrls: string[] }> {
   try {
     const fetchText = async (u: string) => {
       const res = await fetch(u);
@@ -147,16 +155,38 @@ async function manifestUsesFmp4(url: string): Promise<boolean> {
       return res.text();
     };
     let text = await fetchText(url);
+    let base = url;
     if (/#EXT-X-STREAM-INF/.test(text)) {
       const variant = text
         .split(/\r?\n/)
         .map((l) => l.trim())
         .find((l) => l && !l.startsWith("#"));
-      if (variant) text = await fetchText(new URL(variant, url).href);
+      if (variant) {
+        base = new URL(variant, url).href;
+        text = await fetchText(base);
+      }
     }
-    return /#EXT-X-MAP/.test(text) || /\.(m4s|mp4)(\?|$)/im.test(text);
+    const fmp4 = /#EXT-X-MAP/.test(text) || /\.(m4s|mp4)(\?|$)/im.test(text);
+    // Segments at/after the start position: parse EXTINF durations.
+    const warmUrls: string[] = [];
+    let elapsed = 0;
+    let pendingDuration = 0;
+    for (const rawLine of text.split(/\r?\n/)) {
+      const line = rawLine.trim();
+      if (line.startsWith("#EXTINF:")) {
+        pendingDuration = parseFloat(line.slice(8)) || 0;
+      } else if (line && !line.startsWith("#")) {
+        if (elapsed + pendingDuration > startTime && warmUrls.length < 3) {
+          warmUrls.push(new URL(line, base).href);
+        }
+        elapsed += pendingDuration;
+        pendingDuration = 0;
+        if (warmUrls.length >= 3) break;
+      }
+    }
+    return { fmp4, warmUrls };
   } catch {
-    return false;
+    return { fmp4: false, warmUrls: [] };
   }
 }
 
@@ -167,6 +197,19 @@ export async function castMedia(request: CastMediaRequest): Promise<void> {
   if (!context || !chromeCast) throw new Error("Cast is not available in this browser.");
 
   setState("connecting");
+  // Probe + warm the proxy cache while the picker is open, so the
+  // receiver's manifest/segment fetches hit cache instead of paying
+  // Render + upstream latency on the blue-icon screen.
+  const probePromise = /mpegurl/i.test(request.contentType)
+    ? probeManifest(request.url, Math.max(0, request.startTime || 0)).then(
+        (probe) => {
+          for (const warmUrl of probe.warmUrls) {
+            void fetch(warmUrl).then((r) => r.arrayBuffer()).catch(() => {});
+          }
+          return probe;
+        },
+      )
+    : null;
   try {
     await context.requestSession();
     const session = context.getCurrentSession();
@@ -178,7 +221,7 @@ export async function castMedia(request: CastMediaRequest): Promise<void> {
       // Without an explicit segment format the receiver guesses, and
       // TS-segment HLS (every current provider) stalls on a black
       // screen. Probe the manifest: fMP4 only when it says so.
-      const fmp4 = await manifestUsesFmp4(request.url);
+      const fmp4 = (await probePromise)?.fmp4 ?? false;
       mediaInfo.hlsSegmentFormat = fmp4
         ? chromeCast.media.HlsSegmentFormat.FMP4
         : chromeCast.media.HlsSegmentFormat.TS;
