@@ -1,3 +1,17 @@
+## 2026-12-25 — Chromecast black-screen fix
+
+- Cast loaded then dropped to black screen/blue icon. Verified on
+  Ramayana via MeowTV + Cinejoy Solara: H.264/AAC-LC TS segments,
+  CORS fine, but segments disguised as image/png|jpeg / audio/ogg on
+  extensionless spadik URLs — receiver rejects, hls.js doesn't care.
+- Cast now uses `getCastPlaybackUrl` (main proxy, cast mode:
+  .m3u8/.ts/.mp4 paths, corrected video/MP2T), sender probes manifest
+  and sets hlsSegmentFormat TS vs FMP4, subtitles re-routed via
+  /proxy.vtt (old .vtt regex never matched proxied track URLs, so no
+  subtitle track was ever cast). Proxier change in melana-proxier-rs.
+- Physical Chromecast retest needed; HEVC sources still fail on
+  pre-Ultra devices.
+
 ## 2026-12-24 — Server warming badge
 
 - Owner asked for a small warning icon + "Server warming up" near

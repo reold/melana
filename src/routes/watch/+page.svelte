@@ -6,7 +6,8 @@
   import {
     getStream,
     fastProxiedUrl,
-    getProxiedPlaybackUrl,
+    getCastPlaybackUrl,
+    getCastSubtitleUrl,
     isProxiedStreamUrl,
     extractUpstreamUrl,
     type Stream,
@@ -1195,13 +1196,15 @@
     // Only WebVTT embedded tracks can go to the default receiver;
     // SRT / OpenSubtitles tracks stay local (see cast.ts header).
     const track = selectedTrack;
+    const castSubtitleUrl =
+      track && track.source === "vidcore" ? getCastSubtitleUrl(track.src) : null;
     const subtitleTrack =
-      track && track.source === "vidcore" && /\.vtt(\?|$)/i.test(track.src)
-        ? { url: track.src, label: track.label }
+      track && castSubtitleUrl
+        ? { url: castSubtitleUrl, label: track.label }
         : null;
     try {
       await castMedia({
-        url: getProxiedPlaybackUrl(src),
+        url: getCastPlaybackUrl(src),
         contentType:
           src.type === "hls" ? "application/x-mpegURL" : "video/mp4",
         title: displayTitle,

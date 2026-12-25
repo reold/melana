@@ -1,13 +1,16 @@
 /**
  * Chromecast (Google Cast CAF sender) support.
  *
- * Feasibility (verified 2026-12-23): playback URLs handed to hls.js are
- * already public HTTPS proxy URLs — HLS manifests via melana-rs
- * (segments rewritten to spadik), mp4/subtitles via spadik — and both
- * proxies send `Access-Control-Allow-Origin: *`. A Cast receiver can
- * therefore fetch the exact same URL the browser plays; no extra
- * server work is needed. Uses the Default Media Receiver (CC1AD845),
- * which plays HLS + MP4 and WebVTT text tracks.
+ * Uses the Default Media Receiver (CC1AD845), which plays HLS + MP4 and
+ * WebVTT text tracks. The receiver can NOT fetch the exact URL the
+ * browser plays (verified 2026-12-25, Ramayana via MeowTV/Solara):
+ * providers disguise MPEG-TS segments as image/png, image/jpeg or
+ * audio/ogg on extensionless fast-proxy URLs. hls.js ignores that; the
+ * receiver loads, then drops to a black screen. Cast URLs therefore go
+ * through the main proxy in cast mode (see getCastPlaybackUrl): paths
+ * end in .m3u8/.ts/.mp4 and the proxy serves video/MP2T. Codecs on the
+ * tested sources are receiver-safe (H.264 + AAC-LC); HEVC sources will
+ * still fail on pre-Ultra Chromecasts.
  *
  * Limits:
  * - Sender SDK exists only in Chrome/Edge (desktop + Android). iOS
@@ -131,6 +134,32 @@ export function initCast(): Promise<boolean> {
   return sdkPromise;
 }
 
+/**
+ * True when the HLS manifest uses fragmented-MP4 segments (EXT-X-MAP or
+ * .m4s/.mp4 segment URIs). Follows one master->variant hop. Any failure
+ * means TS, the provider norm.
+ */
+async function manifestUsesFmp4(url: string): Promise<boolean> {
+  try {
+    const fetchText = async (u: string) => {
+      const res = await fetch(u);
+      if (!res.ok) throw new Error(String(res.status));
+      return res.text();
+    };
+    let text = await fetchText(url);
+    if (/#EXT-X-STREAM-INF/.test(text)) {
+      const variant = text
+        .split(/\r?\n/)
+        .map((l) => l.trim())
+        .find((l) => l && !l.startsWith("#"));
+      if (variant) text = await fetchText(new URL(variant, url).href);
+    }
+    return /#EXT-X-MAP/.test(text) || /\.(m4s|mp4)(\?|$)/im.test(text);
+  } catch {
+    return false;
+  }
+}
+
 /** Open the device picker and load media on the chosen receiver. */
 export async function castMedia(request: CastMediaRequest): Promise<void> {
   const context = castContext();
@@ -145,6 +174,18 @@ export async function castMedia(request: CastMediaRequest): Promise<void> {
 
     const mediaInfo = new chromeCast.media.MediaInfo(request.url, request.contentType);
     mediaInfo.streamType = chromeCast.media.StreamType.BUFFERED;
+    if (/mpegurl/i.test(request.contentType)) {
+      // Without an explicit segment format the receiver guesses, and
+      // TS-segment HLS (every current provider) stalls on a black
+      // screen. Probe the manifest: fMP4 only when it says so.
+      const fmp4 = await manifestUsesFmp4(request.url);
+      mediaInfo.hlsSegmentFormat = fmp4
+        ? chromeCast.media.HlsSegmentFormat.FMP4
+        : chromeCast.media.HlsSegmentFormat.TS;
+      mediaInfo.hlsVideoSegmentFormat = fmp4
+        ? chromeCast.media.HlsVideoSegmentFormat.FMP4
+        : chromeCast.media.HlsVideoSegmentFormat.MPEG2_TS;
+    }
 
     const metadata = new chromeCast.media.MovieMediaMetadata();
     metadata.title = request.title;

@@ -254,6 +254,42 @@ export function getProxiedPlaybackUrl(stream: Stream): string {
   return fastProxiedUrl(upstream, stream.origin);
 }
 
+/**
+ * Cast playback URL. Receivers are stricter than browsers: they probe the
+ * URL path extension for segment format and reject segments served with a
+ * disguised content type (providers serve MPEG-TS as image/png, image/jpeg
+ * or audio/ogg through the fast proxy). Cast therefore routes through the
+ * main proxy in cast mode: manifest/segment paths end in .m3u8/.ts/.mp4
+ * and the proxy corrects the content type. Slower than the fast proxy,
+ * but it is the difference between playing and a black screen.
+ */
+export function getCastPlaybackUrl(stream: Stream): string {
+  const upstream = isProxiedStreamUrl(stream.url)
+    ? extractUpstreamUrl(stream.url) || stream.url
+    : stream.url;
+  const params = new URLSearchParams({ url: upstream, cast: "true" });
+  if (stream.origin) params.set("origin", stream.origin);
+  const ext = stream.type === "hls" ? ".m3u8" : ".mp4";
+  return `${proxyOrigin}/proxy${ext}?${params}`;
+}
+
+/**
+ * Cast subtitle URL from a fast-proxied track URL: re-route through the
+ * main proxy with a .vtt path so the receiver accepts the text track.
+ * Returns null when the upstream track is not WebVTT.
+ */
+export function getCastSubtitleUrl(proxiedTrackUrl: string): string | null {
+  const upstream = extractUpstreamUrl(proxiedTrackUrl);
+  if (!upstream || !/\.vtt(\?|$)/i.test(upstream)) return null;
+  let origin: string | null = null;
+  try {
+    origin = new URL(proxiedTrackUrl).searchParams.get("origin");
+  } catch {}
+  const params = new URLSearchParams({ url: upstream });
+  if (origin) params.set("origin", origin);
+  return `${proxyOrigin}/proxy.vtt?${params}`;
+}
+
 interface RawTrack {
   file?: unknown;
   label?: unknown;
